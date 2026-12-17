@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'core.dart';
 import 'pages/intercept.dart';
+import 'pages/location.dart';
 import 'pages/modify.dart';
 import 'pages/settings.dart';
 import 'pages/view.dart';
@@ -54,6 +55,7 @@ class _ShellState extends State<Shell> {
       InterceptPage(onOpenTraffic: () => setState(() => _tab = 1)),
       const ViewPage(),
       const ModifyPage(),
+      const LocationPage(),
       const SettingsPage(),
     ];
     return Scaffold(
@@ -77,6 +79,14 @@ class _ShellState extends State<Shell> {
               label: 'View'),
           const NavigationDestination(
               icon: Icon(Icons.tune), label: 'Modify'),
+          NavigationDestination(
+              icon: Badge(
+                isLabelVisible: core.mockLocRunning,
+                backgroundColor: Pal.green,
+                smallSize: 8,
+                child: const Icon(Icons.location_on_outlined),
+              ),
+              label: 'Location'),
           const NavigationDestination(
               icon: Icon(Icons.settings_outlined), label: 'Settings'),
         ],

@@ -2,13 +2,21 @@ package id.reqscope.reqscope_mobile
 
 import android.Manifest
 import android.app.Activity
+import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.VpnService
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Environment
+import android.os.Looper
+import android.os.Process
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
@@ -19,21 +27,25 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : FlutterActivity() {
 
     companion object {
         private const val METHOD_CHANNEL = "reqscope/core"
         private const val EVENT_CHANNEL = "reqscope/vpn_state"
+        private const val MOCK_LOC_EVENT_CHANNEL = "reqscope/mock_location_state"
         private const val VPN_PREPARE_REQUEST_CODE = 1001
         private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1002
         private const val PICK_RULES_REQUEST_CODE = 1003
+        private const val LOCATION_PERMISSION_REQUEST_CODE = 1004
         private const val MAX_RULES_FILE_BYTES = 8 * 1024 * 1024
     }
 
@@ -42,6 +54,7 @@ class MainActivity : FlutterActivity() {
     // null/empty = all apps; otherwise only these packages go through the VPN.
     private var pendingVpnApps: ArrayList<String>? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private var pendingLocPermResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -56,6 +69,19 @@ class MainActivity : FlutterActivity() {
 
                 override fun onCancel(arguments: Any?) {
                     ReqScopeVpnService.setStateListener(null)
+                }
+            })
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, MOCK_LOC_EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    MockLocationService.setStateListener { state ->
+                        events?.success(state)
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    MockLocationService.setStateListener(null)
                 }
             })
 
@@ -306,6 +332,108 @@ class MainActivity : FlutterActivity() {
                 result.success(ReqScopeVpnService.currentState)
             }
 
+            "mockLocationStatus" -> {
+                result.success(
+                    mapOf(
+                        "state" to MockLocationService.currentState,
+                        "running" to (MockLocationService.currentState == "running"),
+                        "hasLocationPermission" to hasLocationPermission(),
+                        "isMockAppSelected" to isMockLocationAppSelected(),
+                        "lat" to MockLocationService.currentLat,
+                        "lng" to MockLocationService.currentLng,
+                        "altitude" to MockLocationService.currentAltitude,
+                    )
+                )
+            }
+
+            "requestLocationPermission" -> {
+                if (hasLocationPermission()) {
+                    requestNotificationPermissionIfNeeded()
+                    result.success(true)
+                } else {
+                    pendingLocPermResult?.success(false)
+                    pendingLocPermResult = result
+                    val perms = mutableListOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    ActivityCompat.requestPermissions(
+                        this,
+                        perms.toTypedArray(),
+                        LOCATION_PERMISSION_REQUEST_CODE
+                    )
+                }
+            }
+
+            "openDeveloperSettings" -> {
+                openDeveloperSettings()
+                result.success(true)
+            }
+
+            "getCurrentLocation" -> {
+                if (!hasLocationPermission()) {
+                    result.success(null)
+                } else {
+                    val cached = getLastKnownRealLocation()
+                    if (cached != null) {
+                        result.success(cached)
+                    } else {
+                        activityScope.launch {
+                            val fresh = requestFreshRealLocation()
+                            result.success(fresh)
+                        }
+                    }
+                }
+            }
+
+            "startMockLocation" -> {
+                if (!hasLocationPermission()) {
+                    result.error("LOCATION_PERMISSION_DENIED", "Location permission is required", null)
+                    return
+                }
+                if (!isMockLocationAppSelected()) {
+                    result.error("MOCK_APP_NOT_SELECTED", "Select We HTTP as Mock location app in Developer Options", null)
+                    return
+                }
+                requestNotificationPermissionIfNeeded()
+                val intent = buildMockLocationIntent(MockLocationService.ACTION_START, call)
+                try {
+                    ContextCompat.startForegroundService(this, intent)
+                    result.success(true)
+                } catch (t: Throwable) {
+                    result.error("START_MOCK_LOC_ERROR", t.message ?: t.javaClass.simpleName, null)
+                }
+            }
+
+            "updateMockLocation" -> {
+                if (MockLocationService.currentState == "running") {
+                    val intent = buildMockLocationIntent(MockLocationService.ACTION_UPDATE, call)
+                    try {
+                        startService(intent)
+                    } catch (_: Throwable) {
+                    }
+                }
+                result.success(true)
+            }
+
+            "stopMockLocation" -> {
+                try {
+                    val stopIntent = Intent(this, MockLocationService::class.java).apply {
+                        action = MockLocationService.ACTION_STOP
+                    }
+                    startService(stopIntent)
+                } catch (_: Throwable) {
+                }
+                MockLocationService.updateState("stopped")
+                result.success(true)
+            }
+
             else -> result.notImplemented()
         }
     }
@@ -399,31 +527,57 @@ class MainActivity : FlutterActivity() {
         return mapOf("name" to name, "text" to String(bytes, Charsets.UTF_8))
     }
 
+    @Synchronized
     private fun loadLaunchableApps(): List<Map<String, Any>> {
         val pm = packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        @Suppress("DEPRECATION")
-        val infos = pm.queryIntentActivities(launcher, 0)
         val seen = HashSet<String>()
         val out = ArrayList<Map<String, Any>>()
-        for (ri in infos) {
-            val pkg = ri.activityInfo.packageName
-            if (pkg == packageName || !seen.add(pkg)) continue
-            val label = ri.loadLabel(pm)?.toString() ?: pkg
-            val icon = try {
-                val d = ri.loadIcon(pm)
-                val bmp = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+
+        fun renderIcon(drawable: android.graphics.drawable.Drawable): ByteArray = try {
+            val bmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
                 val c = android.graphics.Canvas(bmp)
-                d.setBounds(0, 0, 96, 96)
-                d.draw(c)
+                drawable.setBounds(0, 0, 64, 64)
+                drawable.draw(c)
                 val bos = java.io.ByteArrayOutputStream()
-                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos)
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, bos)
                 bos.toByteArray()
-            } catch (_: Throwable) {
-                ByteArray(0)
+            } finally {
+                bmp.recycle()
             }
-            out.add(mapOf("package" to pkg, "label" to label, "icon" to icon))
+        } catch (_: Throwable) {
+            ByteArray(0)
         }
+
+        val infos = try {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(launcher, 0)
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (infos != null) {
+            for (ri in infos) {
+                val pkg = ri.activityInfo.packageName
+                if (pkg == packageName || !seen.add(pkg)) continue
+                val label = try { ri.loadLabel(pm)?.toString() ?: pkg } catch (_: Throwable) { pkg }
+                val icon = try { renderIcon(ri.loadIcon(pm)) } catch (_: Throwable) { ByteArray(0) }
+                out.add(mapOf("package" to pkg, "label" to label, "icon" to icon))
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val apps = pm.getInstalledApplications(0)
+            for (ai in apps) {
+                val pkg = ai.packageName
+                if (pkg == packageName || !seen.add(pkg)) continue
+                if (pm.getLaunchIntentForPackage(pkg) == null) continue
+                val label = try { pm.getApplicationLabel(ai)?.toString() ?: pkg } catch (_: Throwable) { pkg }
+                val icon = try { renderIcon(pm.getApplicationIcon(ai)) } catch (_: Throwable) { ByteArray(0) }
+                out.add(mapOf("package" to pkg, "label" to label, "icon" to icon))
+            }
+        }
+
         out.sortBy { (it["label"] as String).lowercase() }
         return out
     }
@@ -495,8 +649,202 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == LOCATION_PERMISSION_REQUEST_CODE) {
+            val pending = pendingLocPermResult
+            pendingLocPermResult = null
+            pending?.success(hasLocationPermission())
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isMockLocationAppSelected(): Boolean {
+        return try {
+            val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                ops.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), packageName)
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun openDeveloperSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            val fallback = Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(fallback)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isMockLoc(loc: android.location.Location): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            loc.isMock
+        } else {
+            loc.isFromMockProvider
+        }
+    }
+
+    private fun locationToMap(chosen: Location, altSource: Location? = null): Map<String, Any?> {
+        val alt = if (chosen.hasAltitude()) chosen else altSource
+        return mapOf(
+            "lat" to chosen.latitude,
+            "lng" to chosen.longitude,
+            "hasAltitude" to (alt != null && alt.hasAltitude()),
+            "altitude" to if (alt != null && alt.hasAltitude()) alt.altitude else null,
+            "accuracy" to chosen.accuracy.toDouble(),
+            "provider" to (chosen.provider ?: "gps"),
+        )
+    }
+
+    private fun getLastKnownRealLocation(): Map<String, Any?>? {
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val providers = mutableListOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER,
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                providers.add(0, LocationManager.FUSED_PROVIDER)
+            }
+            var best: Location? = null
+            var bestWithAlt: Location? = null
+            for (p in providers) {
+                try {
+                    @Suppress("MissingPermission")
+                    val loc = lm.getLastKnownLocation(p) ?: continue
+                    if (isMockLoc(loc)) continue
+                    if (best == null || loc.time > best.time) {
+                        best = loc
+                    }
+                    if (loc.hasAltitude() && (bestWithAlt == null || loc.time > bestWithAlt.time)) {
+                        bestWithAlt = loc
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            val chosen = best ?: return null
+            locationToMap(chosen, bestWithAlt)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun requestFreshRealLocation(): Map<String, Any?>? {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val providers = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            providers.add(LocationManager.FUSED_PROVIDER)
+        }
+        providers.add(LocationManager.NETWORK_PROVIDER)
+        providers.add(LocationManager.GPS_PROVIDER)
+
+        val enabled = providers.filter {
+            try {
+                lm.isProviderEnabled(it)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (enabled.isEmpty()) return null
+
+        val deferred = CompletableDeferred<Location?>()
+        val signals = mutableListOf<CancellationSignal>()
+        val listeners = mutableListOf<LocationListener>()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val exec = ContextCompat.getMainExecutor(this)
+            for (p in enabled) {
+                try {
+                    val sig = CancellationSignal()
+                    signals.add(sig)
+                    @Suppress("MissingPermission")
+                    lm.getCurrentLocation(p, sig, exec) { loc ->
+                        if (loc != null && !isMockLoc(loc)) {
+                            deferred.complete(loc)
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        } else {
+            for (p in enabled) {
+                try {
+                    val listener = object : LocationListener {
+                        override fun onLocationChanged(loc: Location) {
+                            if (!isMockLoc(loc)) {
+                                deferred.complete(loc)
+                            }
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+                        override fun onProviderEnabled(provider: String) {}
+                        override fun onProviderDisabled(provider: String) {}
+                    }
+                    listeners.add(listener)
+                    @Suppress("MissingPermission", "DEPRECATION")
+                    lm.requestSingleUpdate(p, listener, Looper.getMainLooper())
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        val loc = withTimeoutOrNull(6000L) { deferred.await() }
+        for (s in signals) {
+            try { s.cancel() } catch (_: Throwable) {}
+        }
+        for (l in listeners) {
+            try { lm.removeUpdates(l) } catch (_: Throwable) {}
+        }
+        return loc?.let { locationToMap(it) }
+    }
+
+    private fun buildMockLocationIntent(action: String, call: MethodCall): Intent {
+        val lat = (call.argument<Number>("lat"))?.toDouble() ?: MockLocationService.currentLat
+        val lng = (call.argument<Number>("lng"))?.toDouble() ?: MockLocationService.currentLng
+        val altitude = (call.argument<Number>("altitude"))?.toDouble() ?: MockLocationService.currentAltitude
+        val accuracy = (call.argument<Number>("accuracy"))?.toFloat() ?: MockLocationService.currentAccuracy
+        val jitter = (call.argument<Number>("jitter"))?.toDouble() ?: MockLocationService.currentJitterMeters
+        val intervalMs = (call.argument<Number>("intervalMs"))?.toLong() ?: MockLocationService.currentIntervalMs
+        val allProviders = call.argument<Boolean>("allProviders") ?: MockLocationService.currentAllProviders
+        return Intent(this, MockLocationService::class.java).apply {
+            this.action = action
+            putExtra(MockLocationService.EXTRA_LAT, lat)
+            putExtra(MockLocationService.EXTRA_LNG, lng)
+            putExtra(MockLocationService.EXTRA_ALTITUDE, altitude)
+            putExtra(MockLocationService.EXTRA_ACCURACY, accuracy)
+            putExtra(MockLocationService.EXTRA_JITTER, jitter)
+            putExtra(MockLocationService.EXTRA_INTERVAL_MS, intervalMs)
+            putExtra(MockLocationService.EXTRA_ALL_PROVIDERS, allProviders)
+        }
+    }
+
     override fun onDestroy() {
         ReqScopeVpnService.setStateListener(null)
+        MockLocationService.setStateListener(null)
         activityScope.cancel()
         super.onDestroy()
     }

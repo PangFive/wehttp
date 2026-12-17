@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -69,6 +69,33 @@ class AppInfo {
 
 const bpkpPackage = 'id.go.bpkp.maphybrid';
 
+class SavedLocation {
+  final String id;
+  final String name;
+  final double lat;
+  final double lng;
+  const SavedLocation({
+    required this.id,
+    required this.name,
+    required this.lat,
+    required this.lng,
+  });
+
+  factory SavedLocation.fromJson(Map<String, dynamic> j) => SavedLocation(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? 'Saved').toString(),
+        lat: (j['lat'] as num).toDouble(),
+        lng: (j['lng'] as num).toDouble(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'lat': lat,
+        'lng': lng,
+      };
+}
+
 class Stats {
   final bool running, tun;
   final int port, count, bytesUp, bytesDown, passthroughVersion;
@@ -95,6 +122,7 @@ class Stats {
 class Core extends ChangeNotifier {
   static const _ch = MethodChannel('reqscope/core');
   static const _vpnEvents = EventChannel('reqscope/vpn_state');
+  static const _mockLocEvents = EventChannel('reqscope/mock_location_state');
 
   final List<ExSummary> exchanges = [];
   int _sinceId = 0;
@@ -120,9 +148,54 @@ class Core extends ChangeNotifier {
   List<String> passthroughHosts = [];
   int _lastPassthroughVer = -1;
 
+  // Mock Location state
+  String mockLocState = 'stopped';
+  bool hasLocationPermission = false;
+  bool isMockAppSelected = false;
+  double mockLat = -6.191240;
+  double mockLng = 106.872110;
+  double mockAltitude = 15.0;
+  String mockAltitudeMode = 'auto'; // auto | real | manual
+  double? autoElevation;
+  double? realGpsAltitude;
+  String? realGpsProvider;
+  double manualAltitude = 15.0;
+  bool fetchingElevation = false;
+  String? elevationError;
+  int _elevReqSeq = 0;
+  double mockAccuracy = 5.0;
+  double mockJitterMeters = 2.0;
+  bool mockJitterEnabled = true;
+  int mockIntervalMs = 1000;
+  bool mockAllProviders = true;
+  String mapLayer = 'road'; // road | satellite | hybrid
+  List<SavedLocation> savedLocations = [];
+  String? mockLocError;
+
+  bool get mockLocRunning => mockLocState == 'running';
+
+  String get altitudeSourceLabel => switch (mockAltitudeMode) {
+        'real' => 'GPS Asli',
+        'manual' => 'Manual',
+        _ => 'Otomatis',
+      };
+
+  String get altitudeDetailText => switch (mockAltitudeMode) {
+        'real' => realGpsAltitude != null
+            ? 'Mengikuti sensor GPS perangkat (${realGpsProvider ?? 'gps'})'
+            : 'Belum ada data altitude dari GPS perangkat',
+        'manual' => 'Nilai ketinggian diatur manual',
+        _ => fetchingElevation
+            ? 'Mengambil elevasi permukaan tanah…'
+            : (autoElevation != null
+                ? 'Elevasi permukaan tanah titik pin'
+                : (elevationError ?? 'Menggunakan fallback 15.0 m')),
+      };
+
   Timer? _poll;
   String? _lastStatsRaw;
   StreamSubscription? _vpnSub;
+  StreamSubscription? _mockLocSub;
 
   Future<void> boot() async {
     final p = await SharedPreferences.getInstance();
@@ -134,6 +207,37 @@ class Core extends ChangeNotifier {
     selectedApps = (p.getStringList('apps') ?? [bpkpPackage]).toSet();
     autoPassthroughTls = p.getBool('autoPassthroughTls') ?? false;
     passthroughHosts = List<String>.from(p.getStringList('passthroughHosts') ?? const []);
+    mockLat = p.getDouble('mockLat') ?? -6.191240;
+    mockLng = p.getDouble('mockLng') ?? 106.872110;
+    mockAltitudeMode = p.getString('mockAltitudeMode') ?? 'auto';
+    manualAltitude = p.getDouble('manualAltitude') ?? 15.0;
+    mockAltitude = p.getDouble('mockAltitude') ?? manualAltitude;
+    mockAccuracy = p.getDouble('mockAccuracy') ?? 5.0;
+    mockJitterMeters = p.getDouble('mockJitterMeters') ?? 2.0;
+    mockJitterEnabled = p.getBool('mockJitterEnabled') ?? true;
+    mockIntervalMs = p.getInt('mockIntervalMs') ?? 1000;
+    mockAllProviders = p.getBool('mockAllProviders') ?? true;
+    mapLayer = p.getString('mapLayer') ?? 'road';
+    final rawSaved = p.getString('savedLocations');
+    if (rawSaved != null && rawSaved.isNotEmpty) {
+      try {
+        final list = jsonDecode(rawSaved) as List;
+        savedLocations = list
+            .whereType<Map>()
+            .map((m) => SavedLocation.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      } catch (_) {
+        savedLocations = [];
+      }
+    } else {
+      savedLocations = const [
+        SavedLocation(
+            id: 'preset_bpkp',
+            name: 'BPKP Pusat (Pramuka)',
+            lat: -6.191240,
+            lng: 106.872110),
+      ];
+    }
     notifyListeners();
 
     try {
@@ -146,6 +250,7 @@ class Core extends ChangeNotifier {
         await _syncRulesFromCore();
       }
       vpnState = (await _ch.invokeMethod<String>('vpnState')) ?? vpnState;
+      await refreshMockLocationStatus();
     } on MissingPluginException {
       lastError = 'Native bridge missing (debug UI only).';
     } on PlatformException catch (e) {
@@ -160,6 +265,16 @@ class Core extends ChangeNotifier {
       // Core.stop() tears down the explicit proxy too; bring it back.
       if (nativeReady && prev != vpnState && vpnState == 'disconnected') {
         _ch.invokeMethod('startProxy', {'port': proxyPort}).catchError((_) {});
+      }
+      notifyListeners();
+    }, onError: (_) {});
+    _mockLocSub = _mockLocEvents.receiveBroadcastStream().listen((e) {
+      final s = e.toString();
+      mockLocState = s;
+      if (s.startsWith('error:')) {
+        mockLocError = s.substring(6);
+      } else if (s == 'running') {
+        mockLocError = null;
       }
       notifyListeners();
     }, onError: (_) {});
@@ -268,10 +383,19 @@ class Core extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _loadingApps = false;
+
   Future<void> loadApps() async {
-    if (installedApps != null) return;
+    if (installedApps != null || _loadingApps) return;
+    _loadingApps = true;
     try {
-      final raw = await _ch.invokeMethod<List>('listApps') ?? [];
+      List<dynamic> raw;
+      try {
+        raw = await _ch.invokeMethod<List>('listApps') ?? [];
+      } catch (_) {
+        await Future.delayed(const Duration(milliseconds: 300));
+        raw = await _ch.invokeMethod<List>('listApps') ?? [];
+      }
       installedApps = raw.map((e) {
         final m = Map<String, dynamic>.from(e as Map);
         final icon = m['icon'];
@@ -281,6 +405,8 @@ class Core extends ChangeNotifier {
     } catch (e) {
       installedApps = [];
       lastError = 'Could not list apps: $e';
+    } finally {
+      _loadingApps = false;
     }
     notifyListeners();
   }
@@ -533,10 +659,297 @@ class Core extends ChangeNotifier {
     await _pushPassthroughToCore();
   }
 
+  Future<void> refreshMockLocationStatus() async {
+    try {
+      final raw = await _ch.invokeMethod<Map>('mockLocationStatus');
+      if (raw != null) {
+        final m = Map<String, dynamic>.from(raw);
+        mockLocState = (m['state'] ?? mockLocState).toString();
+        hasLocationPermission = (m['hasLocationPermission'] ?? false) as bool;
+        isMockAppSelected = (m['isMockAppSelected'] ?? false) as bool;
+        if (mockLocRunning) {
+          final lat = (m['lat'] as num?)?.toDouble();
+          final lng = (m['lng'] as num?)?.toDouble();
+          if (lat != null && lng != null) {
+            mockLat = lat;
+            mockLng = lng;
+          }
+        }
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> requestLocationPermission() async {
+    try {
+      final ok = await _ch.invokeMethod<bool>('requestLocationPermission') ?? false;
+      await refreshMockLocationStatus();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> openDeveloperSettings() async {
+    try {
+      await _ch.invokeMethod('openDeveloperSettings');
+    } catch (_) {}
+  }
+
+  Future<(double, double)?> getCurrentLocation({bool requestIfNeeded = true}) async {
+    try {
+      if (!hasLocationPermission) {
+        if (!requestIfNeeded) return null;
+        final ok = await requestLocationPermission();
+        if (!ok) return null;
+      }
+      final raw = await _ch.invokeMethod<Map>('getCurrentLocation');
+      if (raw == null) return null;
+      final lat = (raw['lat'] as num?)?.toDouble();
+      final lng = (raw['lng'] as num?)?.toDouble();
+      final hasAlt = (raw['hasAltitude'] ?? false) as bool;
+      final alt = (raw['altitude'] as num?)?.toDouble();
+      if (hasAlt && alt != null) {
+        realGpsAltitude = alt;
+        realGpsProvider = (raw['provider'] ?? 'gps').toString();
+        if (mockAltitudeMode == 'real') {
+          await _applyEffectiveAltitude(alt);
+        } else {
+          notifyListeners();
+        }
+      }
+      if (lat == null || lng == null) return null;
+      return (lat, lng);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> refreshRealGpsAltitude({bool requestIfNeeded = false}) async {
+    await getCurrentLocation(requestIfNeeded: requestIfNeeded);
+  }
+
+  Future<void> fetchElevationForCurrentCoords() async {
+    final seq = ++_elevReqSeq;
+    final lat = mockLat;
+    final lng = mockLng;
+    fetchingElevation = true;
+    elevationError = null;
+    notifyListeners();
+    try {
+      final uri = Uri.https('api.open-meteo.com', '/v1/elevation', {
+        'latitude': lat.toStringAsFixed(6),
+        'longitude': lng.toStringAsFixed(6),
+      });
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+      try {
+        final req = await client.getUrl(uri);
+        req.headers.set(HttpHeaders.userAgentHeader, 'WeHTTP-Android/1.0');
+        final resp = await req.close().timeout(const Duration(seconds: 8));
+        final body = await resp.transform(utf8.decoder).join();
+        if (seq != _elevReqSeq) return;
+        if (resp.statusCode == 200) {
+          final j = jsonDecode(body);
+          final list = (j is Map ? j['elevation'] : null);
+          if (list is List && list.isNotEmpty && list.first is num) {
+            final elev = (list.first as num).toDouble();
+            autoElevation = elev;
+            elevationError = null;
+            if (mockAltitudeMode == 'auto') {
+              await _applyEffectiveAltitude(elev);
+            }
+          }
+        } else {
+          elevationError = 'Elevasi tidak tersedia (HTTP ${resp.statusCode})';
+        }
+      } finally {
+        client.close(force: true);
+      }
+    } catch (_) {
+      if (seq != _elevReqSeq) return;
+      elevationError = 'Offline — memakai nilai terakhir';
+    } finally {
+      if (seq == _elevReqSeq) {
+        fetchingElevation = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _applyEffectiveAltitude(double alt) async {
+    mockAltitude = alt.clamp(-500.0, 9000.0);
+    notifyListeners();
+    final p = await SharedPreferences.getInstance();
+    await p.setDouble('mockAltitude', mockAltitude);
+    if (mockLocRunning) {
+      try {
+        await _ch.invokeMethod('updateMockLocation', _mockLocationArgs());
+      } catch (_) {}
+    }
+  }
+
+  Future<void> setMockAltitudeMode(String mode) async {
+    mockAltitudeMode = mode;
+    notifyListeners();
+    final p = await SharedPreferences.getInstance();
+    await p.setString('mockAltitudeMode', mode);
+    if (mode == 'auto') {
+      if (autoElevation != null) {
+        await _applyEffectiveAltitude(autoElevation!);
+      }
+      unawaited(fetchElevationForCurrentCoords());
+    } else if (mode == 'real') {
+      await refreshRealGpsAltitude(requestIfNeeded: true);
+      if (realGpsAltitude != null) {
+        await _applyEffectiveAltitude(realGpsAltitude!);
+      }
+    } else {
+      await _applyEffectiveAltitude(manualAltitude);
+    }
+  }
+
+  Future<void> setManualAltitude(double alt) async {
+    manualAltitude = alt.clamp(-500.0, 9000.0);
+    final p = await SharedPreferences.getInstance();
+    await p.setDouble('manualAltitude', manualAltitude);
+    if (mockAltitudeMode == 'manual') {
+      await _applyEffectiveAltitude(manualAltitude);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  Map<String, dynamic> _mockLocationArgs() => {
+        'lat': mockLat,
+        'lng': mockLng,
+        'altitude': mockAltitude,
+        'accuracy': mockAccuracy,
+        'jitter': mockJitterEnabled ? mockJitterMeters : 0.0,
+        'intervalMs': mockIntervalMs,
+        'allProviders': mockAllProviders,
+      };
+
+  Future<void> setMockCoords(double lat, double lng) async {
+    mockLat = lat.clamp(-90.0, 90.0);
+    mockLng = lng.clamp(-180.0, 180.0);
+    notifyListeners();
+    final p = await SharedPreferences.getInstance();
+    await p.setDouble('mockLat', mockLat);
+    await p.setDouble('mockLng', mockLng);
+    if (mockLocRunning) {
+      try {
+        await _ch.invokeMethod('updateMockLocation', _mockLocationArgs());
+      } catch (_) {}
+    }
+    if (mockAltitudeMode == 'auto') {
+      unawaited(fetchElevationForCurrentCoords());
+    }
+  }
+
+  Future<void> setMockOptions({
+    double? accuracy,
+    double? jitterMeters,
+    bool? jitterEnabled,
+    int? intervalMs,
+    bool? allProviders,
+  }) async {
+    if (accuracy != null) mockAccuracy = accuracy.clamp(1.0, 200.0);
+    if (jitterMeters != null) mockJitterMeters = jitterMeters.clamp(0.0, 100.0);
+    if (jitterEnabled != null) mockJitterEnabled = jitterEnabled;
+    if (intervalMs != null) mockIntervalMs = intervalMs.clamp(250, 10000);
+    if (allProviders != null) mockAllProviders = allProviders;
+    notifyListeners();
+    final p = await SharedPreferences.getInstance();
+    await p.setDouble('mockAccuracy', mockAccuracy);
+    await p.setDouble('mockJitterMeters', mockJitterMeters);
+    await p.setBool('mockJitterEnabled', mockJitterEnabled);
+    await p.setInt('mockIntervalMs', mockIntervalMs);
+    await p.setBool('mockAllProviders', mockAllProviders);
+    if (mockLocRunning) {
+      try {
+        await _ch.invokeMethod('updateMockLocation', _mockLocationArgs());
+      } catch (_) {}
+    }
+  }
+
+  Future<void> setMapLayer(String layer) async {
+    mapLayer = layer;
+    notifyListeners();
+    (await SharedPreferences.getInstance()).setString('mapLayer', layer);
+  }
+
+  Future<String?> startMockLocation() async {
+    mockLocError = null;
+    await refreshMockLocationStatus();
+    if (!hasLocationPermission) {
+      final granted = await requestLocationPermission();
+      if (!granted) {
+        mockLocError = 'Izin lokasi diperlukan untuk menjalankan Mock Location.';
+        notifyListeners();
+        return mockLocError;
+      }
+    }
+    if (!isMockAppSelected) {
+      mockLocError = 'Pilih We HTTP sebagai aplikasi Mock Location di Developer Options.';
+      notifyListeners();
+      return mockLocError;
+    }
+    try {
+      await _ch.invokeMethod('startMockLocation', _mockLocationArgs());
+      mockLocState = 'running';
+      notifyListeners();
+      return null;
+    } on PlatformException catch (e) {
+      mockLocError = e.message ?? e.code;
+      notifyListeners();
+      return mockLocError;
+    } catch (e) {
+      mockLocError = '$e';
+      notifyListeners();
+      return mockLocError;
+    }
+  }
+
+  Future<void> stopMockLocation() async {
+    mockLocError = null;
+    try {
+      await _ch.invokeMethod('stopMockLocation');
+    } catch (_) {}
+    mockLocState = 'stopped';
+    notifyListeners();
+  }
+
+  Future<void> saveLocationPreset(String name, double lat, double lng) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    final id = 'loc_${DateTime.now().millisecondsSinceEpoch}';
+    savedLocations = [
+      SavedLocation(id: id, name: trimmed, lat: lat, lng: lng),
+      ...savedLocations,
+    ];
+    notifyListeners();
+    await _persistSavedLocations();
+  }
+
+  Future<void> deleteLocationPreset(String id) async {
+    savedLocations = savedLocations.where((e) => e.id != id).toList();
+    notifyListeners();
+    await _persistSavedLocations();
+  }
+
+  Future<void> _persistSavedLocations() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString(
+      'savedLocations',
+      jsonEncode(savedLocations.map((e) => e.toJson()).toList()),
+    );
+  }
+
   @override
   void dispose() {
     _poll?.cancel();
     _vpnSub?.cancel();
+    _mockLocSub?.cancel();
     super.dispose();
   }
 }

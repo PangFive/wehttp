@@ -52,6 +52,29 @@ void main() {
             'count': 2, 'bytesUp': 2048, 'bytesDown': 4096});
         case 'vpnState':
           return 'disconnected';
+        case 'mockLocationStatus':
+          return {
+            'state': 'stopped',
+            'running': false,
+            'hasLocationPermission': true,
+            'isMockAppSelected': true,
+            'lat': -6.191240,
+            'lng': 106.872110,
+            'altitude': 15.0,
+          };
+        case 'getCurrentLocation':
+          return {
+            'lat': -6.191240,
+            'lng': 106.872110,
+            'hasAltitude': true,
+            'altitude': 42.5,
+            'accuracy': 4.0,
+            'provider': 'gps',
+          };
+        case 'startMockLocation':
+        case 'stopMockLocation':
+        case 'updateMockLocation':
+          return true;
         case 'setRules':
           final raw = (call.arguments as Map)['json'] as String;
           storedRules = RuleModel.encodeList(RuleModel.parseJson(raw));
@@ -206,6 +229,64 @@ void main() {
     await t.tap(find.text('Save'));
     await t.pumpAndSettle();
     expect(find.text('Transform & Mock HTTP'), findsOneWidget);
+
+    core.dispose();
+  });
+
+  testWidgets('location tab renders full map, altitude modes, layers, and start/stop',
+      (t) async {
+    final core = Core();
+    await core.boot();
+    await t.pumpWidget(CoreScope(core: core, child: const ReqScopeApp()));
+    await t.tap(find.text('Location'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+
+    // Open floating layer picker & switch to Hybrid
+    await t.tap(find.byIcon(Icons.layers_outlined));
+    await t.pump();
+    expect(find.text('Road'), findsOneWidget);
+    expect(find.text('Sat'), findsOneWidget);
+    expect(find.text('Hybrid'), findsOneWidget);
+    await t.tap(find.text('Hybrid'));
+    await t.pump();
+    expect(core.mapLayer, 'hybrid');
+
+    // Altitude modes & live info
+    expect(find.text('Altitude'), findsOneWidget);
+    expect(find.text('Otomatis'), findsWidgets);
+    expect(find.text('GPS Asli'), findsOneWidget);
+    expect(find.text('Manual'), findsOneWidget);
+
+    await t.tap(find.text('GPS Asli'));
+    await t.pump();
+    expect(core.mockAltitudeMode, 'real');
+    expect(core.mockAltitude, 42.5);
+    expect(find.text('42.5 m'), findsOneWidget);
+
+    await t.tap(find.text('Manual'));
+    await t.pump();
+    expect(core.mockAltitudeMode, 'manual');
+    await t.tap(find.text('+5'));
+    await t.pump();
+    expect(core.mockAltitude, 20.0);
+
+    // Drag bottom sheet up to expanded snap size and wait for snap animation
+    await t.drag(find.text('Altitude'), const Offset(0, -300));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.ensureVisible(find.text('Start Mock Location'));
+    await t.pump();
+    expect(find.text('Start Mock Location'), findsOneWidget);
+
+    await t.tap(find.text('Start Mock Location'));
+    await t.pump();
+    expect(core.mockLocRunning, isTrue);
+    expect(find.text('Stop Mock Location'), findsOneWidget);
+
+    await t.tap(find.text('Stop Mock Location'));
+    await t.pump();
+    expect(core.mockLocRunning, isFalse);
 
     core.dispose();
   });
