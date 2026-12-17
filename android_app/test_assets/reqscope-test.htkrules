@@ -1,0 +1,36 @@
+{
+  "id": "default-group",
+  "title": "HTTP",
+  "items": [
+    {
+      "id": "mock-example",
+      "type": "http",
+      "title": "Mock example.com",
+      "activated": true,
+      "matchers": [
+        { "type": "method", "method": 0 },
+        { "type": "hostname", "hostname": "example.com" }
+      ],
+      "steps": [
+        {
+          "type": "simple",
+          "status": 200,
+          "headers": { "content-type": "text/plain" },
+          "data": "Mocked by ReqScope Mobile"
+        }
+      ]
+    },
+    {
+      "id": "block-httpbin-status",
+      "type": "http",
+      "title": "httpbin /status -> 418",
+      "activated": true,
+      "matchers": [
+        { "type": "simple-path", "path": "/status/" }
+      ],
+      "steps": [
+        { "type": "simple", "status": 418, "data": "teapot from rules" }
+      ]
+    }
+  ]
+}

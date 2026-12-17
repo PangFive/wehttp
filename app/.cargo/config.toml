@@ -1,0 +1,7 @@
+# This machine's Rust toolchain (windows-gnu) ships GNU dlltool without the
+# assembler it needs. tools/bin holds a copy of that dlltool plus a small `as`
+# stand-in (tools/src/as.rs) that hands the job to LLVM clang from the
+# installed Android NDK. GNU dlltool keeps each crate's import symbols unique
+# (LLVM's dlltool doesn't, which made the program crash before it started).
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "dlltool=D:/Claude/HTTP/app/tools/bin/dlltool.exe"]

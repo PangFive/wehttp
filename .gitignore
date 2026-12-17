@@ -1,0 +1,36 @@
+# Rust / Cargo
+**/target/
+
+# Flutter / Android
+android_app/build/
+android_app/.dart_tool/
+android_app/android/.gradle/
+android_app/android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.so
+
+# Secrets & local certificates
+*.keystore
+*.jks
+key.properties
+.env
+.env.*
+ca.key
+ca.pem
+
+# Local screenshots, scratch & workspace logs
+**/shots/
+**/scratch/
+/attachments/
+/capture/
+/checks/
+/inbox/
+/investigation.cany/
+/pinned/
+/reference/
+/agent-session.jsonl
+/build-activity.log
+/craft.json
+/feed.json
+/usage.json
