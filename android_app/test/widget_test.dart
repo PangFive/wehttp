@@ -304,11 +304,18 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 50));
     expect(core.apiLocEnabled, isTrue);
+    expect(core.apiLocPoiMode, 'auto');
     expect(core.apiLocPoi, 'Kecamatan Matraman');
+    expect(core.apiLocPlace, 'Kantor BPKP');
     expect(core.apiLocCity, 'Kota Jakarta Timur');
     expect(core.apiLocProvince, 'Daerah Khusus Ibukota Jakarta');
     expect(core.apiLocAddress, contains('Jl. Pramuka No. 33'));
     expect(core.apiLocSource, 'Geocoder');
+
+    await core.setMockCoords(1.1301, 104.0529,
+        placeName: 'Kantor Wali Kota Batam');
+    await t.pump();
+    expect(core.apiLocPlace, 'Kantor Wali Kota Batam');
 
     await t.scrollUntilVisible(
       find.text('Start Mock Location'),

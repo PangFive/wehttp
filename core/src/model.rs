@@ -1185,6 +1185,10 @@ fn default_accuracy() -> f64 {
     6.5
 }
 
+fn default_poi_mode() -> String {
+    "auto".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocationOverrideConfig {
     #[serde(default)]
@@ -1205,6 +1209,10 @@ pub struct LocationOverrideConfig {
     pub override_address: bool,
     #[serde(default)]
     pub point_of_interest: String,
+    #[serde(default)]
+    pub poi_place: String,
+    #[serde(default = "default_poi_mode")]
+    pub poi_mode: String,
     #[serde(default)]
     pub city: String,
     #[serde(default)]
@@ -1227,6 +1235,8 @@ impl Default for LocationOverrideConfig {
             accuracy: default_accuracy(),
             override_address: false,
             point_of_interest: String::new(),
+            poi_place: String::new(),
+            poi_mode: default_poi_mode(),
             city: String::new(),
             province: String::new(),
             address: String::new(),
@@ -1396,6 +1406,86 @@ fn host_matches_filter(host: &str, filters: &[String]) -> bool {
     false
 }
 
+fn is_geo_position_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "position" | "biasposition" | "bias_position" | "coordinates"
+    )
+}
+
+fn is_geo_coord_array(arr: &[serde_json::Value]) -> bool {
+    if arr.len() != 2 && arr.len() != 3 {
+        return false;
+    }
+    let (Some(lng), Some(lat)) = (arr[0].as_f64(), arr[1].as_f64()) else {
+        return false;
+    };
+    if !lng.is_finite() || !lat.is_finite() {
+        return false;
+    }
+    if lng.abs() > 180.0 || lat.abs() > 90.0 {
+        return false;
+    }
+    if lng == 0.0 && lat == 0.0 {
+        return false;
+    }
+    // Require at least one fractional coordinate to avoid rewriting integer UI pairs like [1, 2]
+    if lng.fract() == 0.0 && lat.fract() == 0.0 {
+        return false;
+    }
+    if arr.len() == 3 {
+        match arr[2].as_f64() {
+            Some(z) if z.is_finite() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn first_non_empty<'a>(items: &[&'a str]) -> &'a str {
+    items
+        .iter()
+        .copied()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+}
+
+fn resolve_poi_value<'a>(
+    cfg: &'a LocationOverrideConfig,
+    has_address: bool,
+    orig_poi: &str,
+    orig_city: &str,
+) -> &'a str {
+    match cfg.poi_mode.trim().to_ascii_lowercase().as_str() {
+        "place" => first_non_empty(&[&cfg.poi_place, &cfg.point_of_interest, &cfg.city]),
+        "city" => first_non_empty(&[&cfg.city, &cfg.point_of_interest, &cfg.poi_place]),
+        "district" => first_non_empty(&[&cfg.point_of_interest, &cfg.city, &cfg.poi_place]),
+        _ => {
+            if has_address {
+                return first_non_empty(&[&cfg.poi_place, &cfg.point_of_interest, &cfg.city]);
+            }
+            let op = orig_poi.trim().to_ascii_lowercase();
+            let oc = orig_city.trim().to_ascii_lowercase();
+            let looks_city = (!oc.is_empty() && op == oc)
+                || op.starts_with("kota ")
+                || op.starts_with("kabupaten ")
+                || op.starts_with("kab. ")
+                || op.starts_with("kab ");
+            if looks_city {
+                return first_non_empty(&[&cfg.city, &cfg.point_of_interest, &cfg.poi_place]);
+            }
+            let looks_district = op.starts_with("kecamatan ")
+                || op.starts_with("kec. ")
+                || op.starts_with("kec ");
+            if looks_district {
+                return first_non_empty(&[&cfg.point_of_interest, &cfg.city, &cfg.poi_place]);
+            }
+            first_non_empty(&[&cfg.poi_place, &cfg.point_of_interest, &cfg.city])
+        }
+    }
+}
+
 fn rewrite_json_location(
     val: &mut serde_json::Value,
     cfg: &LocationOverrideConfig,
@@ -1403,9 +1493,51 @@ fn rewrite_json_location(
 ) {
     match val {
         serde_json::Value::Object(map) => {
+            // 1. GeoJSON [lng, lat] / [lng, lat, alt] coordinate arrays (e.g. AWS Location Service Position)
+            for (k, v) in map.iter_mut() {
+                if is_geo_position_key(k) {
+                    if let serde_json::Value::Array(arr) = v {
+                        if is_geo_coord_array(arr) {
+                            let mut updated = false;
+                            if let Some(n) = serde_json::Number::from_f64(cfg.lng) {
+                                arr[0] = serde_json::Value::Number(n);
+                                updated = true;
+                            }
+                            if let Some(n) = serde_json::Number::from_f64(cfg.lat) {
+                                arr[1] = serde_json::Value::Number(n);
+                                updated = true;
+                            }
+                            if arr.len() == 3 && cfg.override_altitude {
+                                if let Some(n) = serde_json::Number::from_f64(cfg.altitude) {
+                                    arr[2] = serde_json::Value::Number(n);
+                                }
+                            }
+                            if updated {
+                                changed.insert("position");
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Separate lat + lng fields in the same object
             let has_lat = map.iter().any(|(k, v)| is_lat_key(k) && is_numeric_json_val(v));
             let has_lng = map.iter().any(|(k, v)| is_lng_key(k) && is_numeric_json_val(v));
             if has_lat && has_lng {
+                let has_address = map.iter().any(|(k, v)| {
+                    is_address_key(k)
+                        && matches!(v, serde_json::Value::String(s) if !s.trim().is_empty())
+                });
+                let orig_city = map
+                    .iter()
+                    .find_map(|(k, v)| {
+                        if is_city_key(k) {
+                            v.as_str().map(|s| s.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
                 for (k, v) in map.iter_mut() {
                     if is_lat_key(k) && replace_numeric_json_val(v, cfg.lat) {
                         changed.insert("lat");
@@ -1419,8 +1551,12 @@ fn rewrite_json_location(
                     {
                         changed.insert("accuracy");
                     } else if cfg.override_address {
-                        if is_poi_key(k) && replace_string_json_val(v, &cfg.point_of_interest) {
-                            changed.insert("poi");
+                        if is_poi_key(k) {
+                            let orig_poi = v.as_str().unwrap_or("").to_string();
+                            let poi_val = resolve_poi_value(cfg, has_address, &orig_poi, &orig_city);
+                            if replace_string_json_val(v, poi_val) {
+                                changed.insert("poi");
+                            }
                         } else if is_city_key(k) && replace_string_json_val(v, &cfg.city) {
                             changed.insert("city");
                         } else if is_province_key(k) && replace_string_json_val(v, &cfg.province) {
@@ -1458,6 +1594,13 @@ fn rewrite_kv_pairs(
     if !(has_lat && has_lng) {
         return false;
     }
+    let has_address = pairs
+        .iter()
+        .any(|(k, v)| is_address_key(k) && !v.trim().is_empty());
+    let orig_city = pairs
+        .iter()
+        .find_map(|(k, v)| if is_city_key(k) { Some(v.clone()) } else { None })
+        .unwrap_or_default();
     let mut modified = false;
     for (k, v) in pairs.iter_mut() {
         if is_lat_key(k) && v.trim().parse::<f64>().is_ok() {
@@ -1477,10 +1620,13 @@ fn rewrite_kv_pairs(
             changed.insert("accuracy");
             modified = true;
         } else if cfg.override_address {
-            if is_poi_key(k) && !cfg.point_of_interest.trim().is_empty() {
-                *v = cfg.point_of_interest.trim().to_string();
-                changed.insert("poi");
-                modified = true;
+            if is_poi_key(k) {
+                let poi_val = resolve_poi_value(cfg, has_address, v, &orig_city);
+                if !poi_val.is_empty() {
+                    *v = poi_val.to_string();
+                    changed.insert("poi");
+                    modified = true;
+                }
             } else if is_city_key(k) && !cfg.city.trim().is_empty() {
                 *v = cfg.city.trim().to_string();
                 changed.insert("city");

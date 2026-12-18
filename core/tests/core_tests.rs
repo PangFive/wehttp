@@ -474,13 +474,15 @@ fn api_location_override_rewrites_json_form_and_query() {
         accuracy: 7.5,
         override_address: true,
         point_of_interest: "Kecamatan Gambir".into(),
-        city: "Jakarta Pusat".into(),
+        poi_place: "Monumen Nasional".into(),
+        poi_mode: "auto".into(),
+        city: "Kota Jakarta Pusat".into(),
         province: "DKI Jakarta".into(),
         address: "Jl. Medan Merdeka Barat No. 1, Gambir, Jakarta Pusat".into(),
         hosts: vec![],
     };
 
-    // 1. JSON payload matching real-world location API
+    // 1a. DLDK/Translok payload WITH alamat -> Auto POI picks poi_place
     let mut json_req = Req {
         method: "POST".into(),
         scheme: "https".into(),
@@ -493,7 +495,7 @@ fn api_location_override_rewrites_json_form_and_query() {
             "long": 104.0474139,
             "altitude": 27.3,
             "accuracy": 8.03,
-            "point_of_interest": "Kecamatan Batam Kota",
+            "point_of_interest": "Ruko Greenland",
             "alamat": "Ruko Greenland, Blok C No. 6",
             "kota": "Kota Batam",
             "provinsi": "Kepulauan Riau",
@@ -509,11 +511,67 @@ fn api_location_override_rewrites_json_form_and_query() {
     assert_eq!(v["altitude"], serde_json::json!(15.5));
     let acc = v["accuracy"].as_f64().unwrap();
     assert!((acc - 7.5).abs() <= 0.3);
-    assert_eq!(v["point_of_interest"], "Kecamatan Gambir");
+    assert_eq!(v["point_of_interest"], "Monumen Nasional");
     assert_eq!(v["alamat"], "Jl. Medan Merdeka Barat No. 1, Gambir, Jakarta Pusat");
-    assert_eq!(v["kota"], "Jakarta Pusat");
+    assert_eq!(v["kota"], "Kota Jakarta Pusat");
     assert_eq!(v["provinsi"], "DKI Jakarta");
     assert_eq!(v["other"], "keep");
+
+    // 1b. WFH payload (no alamat, Kecamatan POI) -> Auto POI picks district
+    let mut wfh_req = Req {
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "api.example.com".into(),
+        port: 443,
+        path: "/v1/checkin".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{"lat":1.12,"long":104.04,"point_of_interest":"Kecamatan Batam Kota","kota":"Kota Batam"}"#.to_vec(),
+    };
+    assert!(apply_location_override(&cfg, &mut wfh_req).is_some());
+    let wfh_v: serde_json::Value = serde_json::from_slice(&wfh_req.body).unwrap();
+    assert_eq!(wfh_v["point_of_interest"], "Kecamatan Gambir");
+
+    // 1c. DL payload (no alamat, POI == kota) -> Auto POI picks city
+    let mut dl_req = Req {
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "api.example.com".into(),
+        port: 443,
+        path: "/v1/checkin".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{"lat":1.12,"long":104.04,"point_of_interest":"Kota Batam","kota":"Kota Batam"}"#.to_vec(),
+    };
+    assert!(apply_location_override(&cfg, &mut dl_req).is_some());
+    let dl_v: serde_json::Value = serde_json::from_slice(&dl_req.body).unwrap();
+    assert_eq!(dl_v["point_of_interest"], "Kota Jakarta Pusat");
+
+    // 1d. AWS Location Service GeoJSON [lng, lat] Position array
+    let mut aws_req = Req {
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "places.geo.ap-southeast-1.amazonaws.com".into(),
+        port: 443,
+        path: "/places/v0/indexes/test/search/position".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{"Language":"id","Position":[103.972548, 1.1309253]}"#.to_vec(),
+    };
+    let aws_tag = apply_location_override(&cfg, &mut aws_req).expect("should rewrite GeoJSON Position");
+    assert!(aws_tag.contains("position"));
+    let aws_v: serde_json::Value = serde_json::from_slice(&aws_req.body).unwrap();
+    assert_eq!(aws_v["Position"][0], serde_json::json!(106.8456));
+    assert_eq!(aws_v["Position"][1], serde_json::json!(-6.2088));
+
+    // 1e. Integer position array must NOT be touched
+    let mut ui_pos = Req {
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "api.example.com".into(),
+        port: 443,
+        path: "/v1/layout".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{"position":[1, 2]}"#.to_vec(),
+    };
+    assert!(apply_location_override(&cfg, &mut ui_pos).is_none());
 
     // 2. Non-location JSON (no lat/lng pair) must NOT be touched even if it has "alt" or "city"
     let mut non_loc = Req {

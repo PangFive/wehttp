@@ -78,8 +78,9 @@ class _LocationPageState extends State<LocationPage>
     }
   }
 
-  void _moveTo(Core core, double lat, double lng, {double? zoom}) {
-    core.setMockCoords(lat, lng);
+  void _moveTo(Core core, double lat, double lng,
+      {double? zoom, String? placeName}) {
+    core.setMockCoords(lat, lng, placeName: placeName);
     final target = LatLng(lat.clamp(-90.0, 90.0), lng.clamp(-180.0, 180.0));
     try {
       _mapCtrl.move(target, zoom ?? _mapCtrl.camera.zoom);
@@ -357,12 +358,20 @@ class _LocationPageState extends State<LocationPage>
   }
 
   Future<void> _showApiAddressDialog(Core core) async {
+    final placeCtrl = TextEditingController(text: core.apiLocPlace);
     final poiCtrl = TextEditingController(text: core.apiLocPoi);
     final cityCtrl = TextEditingController(text: core.apiLocCity);
     final provCtrl = TextEditingController(text: core.apiLocProvince);
     final addrCtrl = TextEditingController(text: core.apiLocAddress);
     final p = Pal.of(context);
+    var poiMode = core.apiLocPoiMode;
     var reloading = false;
+    const modes = <(String, String)>[
+      ('auto', 'Auto'),
+      ('place', 'Tempat'),
+      ('district', 'Kecamatan'),
+      ('city', 'Kota'),
+    ];
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -399,16 +408,41 @@ class _LocationPageState extends State<LocationPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Otomatis diambil via Android Geocoder (fallback Nominatim) dari pin peta, atau sesuaikan manual.',
-                  style: TextStyle(color: p.muted, fontSize: 12),
+                  'Mode POI Auto: DLDK/Translok (ada alamat) → Nama Tempat, DL → Kota, WFO/WFH → Kecamatan.',
+                  style: TextStyle(color: p.muted, fontSize: 11.5),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: modes
+                      .map(
+                        (m) => ChoiceChip(
+                          label: Text(m.$2,
+                              style: const TextStyle(fontSize: 11.5)),
+                          selected: poiMode == m.$1,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setDlg(() => poiMode = m.$1),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: placeCtrl,
+                  style: TextStyle(color: p.text, fontSize: 13.5),
+                  decoration: const InputDecoration(
+                    labelText: 'Nama Tempat / Gedung (DLDK / Translok)',
+                    hintText: 'Contoh: Kantor Wali Kota Batam / Ruko Greenland',
+                  ),
+                ),
+                const SizedBox(height: 10),
                 TextField(
                   controller: poiCtrl,
                   style: TextStyle(color: p.text, fontSize: 13.5),
                   decoration: const InputDecoration(
-                    labelText: 'Point of Interest / Kecamatan',
-                    hintText: 'Contoh: Kecamatan Batam Kota / nama tempat',
+                    labelText: 'Kecamatan (WFO / WFH)',
+                    hintText: 'Contoh: Kecamatan Batam Kota',
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -416,7 +450,7 @@ class _LocationPageState extends State<LocationPage>
                   controller: cityCtrl,
                   style: TextStyle(color: p.text, fontSize: 13.5),
                   decoration: const InputDecoration(
-                    labelText: 'Kota / Kabupaten',
+                    labelText: 'Kota / Kabupaten (DL)',
                     hintText: 'Contoh: Kota Batam',
                   ),
                 ),
@@ -449,6 +483,7 @@ class _LocationPageState extends State<LocationPage>
                             setDlg(() => reloading = true);
                             await core.fetchAddressForCurrentCoords();
                             if (!ctx.mounted) return;
+                            placeCtrl.text = core.apiLocPlace;
                             poiCtrl.text = core.apiLocPoi;
                             cityCtrl.text = core.apiLocCity;
                             provCtrl.text = core.apiLocProvince;
@@ -486,12 +521,15 @@ class _LocationPageState extends State<LocationPage>
     );
     if (ok == true) {
       await core.setApiLocationOptions(
+        poiMode: poiMode,
+        place: placeCtrl.text,
         poi: poiCtrl.text,
         city: cityCtrl.text,
         province: provCtrl.text,
         address: addrCtrl.text,
       );
     }
+    placeCtrl.dispose();
     poiCtrl.dispose();
     cityCtrl.dispose();
     provCtrl.dispose();
@@ -795,7 +833,13 @@ class _LocationPageState extends State<LocationPage>
                           onTap: () {
                             setState(() => _results = const []);
                             FocusScope.of(context).unfocus();
-                            _moveTo(core, r.lat, r.lng, zoom: 17);
+                            _moveTo(
+                              core,
+                              r.lat,
+                              r.lng,
+                              zoom: 17,
+                              placeName: r.label.split(',').first.trim(),
+                            );
                           },
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
@@ -1526,6 +1570,7 @@ class _LocationPageState extends State<LocationPage>
                                           core.fetchingAddress
                                               ? 'Mengambil alamat dari koordinat…'
                                               : [
+                                                  core.apiLocPlace,
                                                   core.apiLocPoi,
                                                   core.apiLocCity,
                                                   core.apiLocProvince,
@@ -1533,15 +1578,21 @@ class _LocationPageState extends State<LocationPage>
                                                       .where(
                                                           (s) => s.isNotEmpty)
                                                       .isEmpty
-                                                  ? 'Ketuk untuk isi POI / Kota / Provinsi / Alamat'
-                                                  : [
-                                                      core.apiLocPoi,
-                                                      core.apiLocCity,
-                                                      core.apiLocProvince,
-                                                    ]
-                                                      .where(
-                                                          (s) => s.isNotEmpty)
-                                                      .join(' · '),
+                                                  ? 'Ketuk untuk isi Tempat / Kecamatan / Kota / Alamat'
+                                                  : {
+                                                      if (core.apiLocPlace
+                                                          .isNotEmpty)
+                                                        core.apiLocPlace,
+                                                      if (core.apiLocPoi
+                                                          .isNotEmpty)
+                                                        core.apiLocPoi,
+                                                      if (core.apiLocCity
+                                                          .isNotEmpty)
+                                                        core.apiLocCity,
+                                                      if (core.apiLocProvince
+                                                          .isNotEmpty)
+                                                        core.apiLocProvince,
+                                                    }.join(' · '),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
@@ -1719,8 +1770,13 @@ class _LocationPageState extends State<LocationPage>
                           ),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(12),
-                            onTap: () =>
-                                _moveTo(core, loc.lat, loc.lng, zoom: 17),
+                            onTap: () => _moveTo(
+                              core,
+                              loc.lat,
+                              loc.lng,
+                              zoom: 17,
+                              placeName: loc.name,
+                            ),
                             child: Padding(
                               padding:
                                   const EdgeInsets.fromLTRB(12, 10, 6, 10),

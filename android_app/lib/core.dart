@@ -186,6 +186,8 @@ class Core extends ChangeNotifier {
   bool apiLocOverrideAccuracy = true;
   bool apiLocOverrideAddress = true;
   String apiLocPoi = '';
+  String apiLocPlace = '';
+  String apiLocPoiMode = 'auto'; // auto | place | district | city
   String apiLocCity = '';
   String apiLocProvince = '';
   String apiLocAddress = '';
@@ -193,6 +195,7 @@ class Core extends ChangeNotifier {
   List<String> apiLocHosts = [];
   bool fetchingAddress = false;
   int _geoReqSeq = 0;
+  String _pendingPlaceHint = '';
 
   bool get mockLocRunning => mockLocState == 'running';
   bool get anyLocationMockActive => apiLocEnabled || mockLocRunning;
@@ -252,6 +255,8 @@ class Core extends ChangeNotifier {
     apiLocOverrideAccuracy = p.getBool('apiLocOverrideAccuracy') ?? true;
     apiLocOverrideAddress = p.getBool('apiLocOverrideAddress') ?? true;
     apiLocPoi = p.getString('apiLocPoi') ?? '';
+    apiLocPlace = p.getString('apiLocPlace') ?? '';
+    apiLocPoiMode = p.getString('apiLocPoiMode') ?? 'auto';
     apiLocCity = p.getString('apiLocCity') ?? '';
     apiLocProvince = p.getString('apiLocProvince') ?? '';
     apiLocAddress = p.getString('apiLocAddress') ?? '';
@@ -954,13 +959,21 @@ class Core extends ChangeNotifier {
         'allProviders': mockAllProviders,
       };
 
-  Future<void> setMockCoords(double lat, double lng) async {
+  Future<void> setMockCoords(double lat, double lng, {String? placeName}) async {
     mockLat = lat.clamp(-90.0, 90.0);
     mockLng = lng.clamp(-180.0, 180.0);
+    final hint = placeName?.trim() ?? '';
+    _pendingPlaceHint = hint;
+    if (hint.isNotEmpty) {
+      apiLocPlace = hint;
+    }
     notifyListeners();
     final p = await SharedPreferences.getInstance();
     await p.setDouble('mockLat', mockLat);
     await p.setDouble('mockLng', mockLng);
+    if (hint.isNotEmpty) {
+      await p.setString('apiLocPlace', apiLocPlace);
+    }
     if (mockLocRunning) {
       try {
         await _ch.invokeMethod('updateMockLocation', _mockLocationArgs());
@@ -1019,6 +1032,8 @@ class Core extends ChangeNotifier {
         'accuracy': mockAccuracy,
         'override_address': apiLocOverrideAddress,
         'point_of_interest': apiLocPoi,
+        'poi_place': apiLocPlace,
+        'poi_mode': apiLocPoiMode,
         'city': apiLocCity,
         'province': apiLocProvince,
         'address': apiLocAddress,
@@ -1043,6 +1058,8 @@ class Core extends ChangeNotifier {
     bool? overrideAccuracy,
     bool? overrideAddress,
     String? poi,
+    String? place,
+    String? poiMode,
     String? city,
     String? province,
     String? address,
@@ -1061,10 +1078,19 @@ class Core extends ChangeNotifier {
       apiLocOverrideAddress = overrideAddress;
       await p.setBool('apiLocOverrideAddress', apiLocOverrideAddress);
     }
+    if (poiMode != null) {
+      apiLocPoiMode = poiMode;
+      await p.setString('apiLocPoiMode', apiLocPoiMode);
+    }
     var editedAddr = false;
     if (poi != null) {
       apiLocPoi = poi.trim();
       await p.setString('apiLocPoi', apiLocPoi);
+      editedAddr = true;
+    }
+    if (place != null) {
+      apiLocPlace = place.trim();
+      await p.setString('apiLocPlace', apiLocPlace);
       editedAddr = true;
     }
     if (city != null) {
@@ -1103,16 +1129,18 @@ class Core extends ChangeNotifier {
   }
 
   /// Reverse-geocodes [mockLat], [mockLng] using native Android Geocoder first
-  /// (consistent with Android app address formats: Kecamatan / Kota / Provinsi / Alamat),
+  /// (consistent with Android app address formats: Tempat / Kecamatan / Kota / Provinsi / Alamat),
   /// with Nominatim OpenStreetMap as fallback.
   Future<void> fetchAddressForCurrentCoords() async {
     final seq = ++_geoReqSeq;
     final lat = mockLat;
     final lng = mockLng;
+    final placeHint = _pendingPlaceHint;
     fetchingAddress = true;
     notifyListeners();
     try {
       String poi = '';
+      String place = placeHint;
       String city = '';
       String prov = '';
       String addr = '';
@@ -1141,6 +1169,15 @@ class Core extends ChangeNotifier {
                   : featureName.isNotEmpty
                       ? featureName
                       : subAdminArea;
+          if (place.isEmpty) {
+            place = featureName.isNotEmpty
+                ? featureName
+                : thoroughfare.isNotEmpty
+                    ? thoroughfare
+                    : addressLine.isNotEmpty
+                        ? addressLine.split(',').first.trim()
+                        : poi;
+          }
           city = subAdminArea.isNotEmpty ? subAdminArea : locality;
           prov = adminArea;
           addr = addressLine.isNotEmpty
@@ -1153,14 +1190,14 @@ class Core extends ChangeNotifier {
                   subAdminArea,
                   adminArea,
                 ].where((s) => s.isNotEmpty).toSet().join(', ');
-          if (poi.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty) {
+          if (poi.isNotEmpty || place.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty) {
             source = 'Geocoder';
           }
         }
       } catch (_) {}
 
       // 2. Fallback to Nominatim OSM if Android Geocoder unavailable or incomplete
-      if (source.isEmpty || city.isEmpty || prov.isEmpty || addr.isEmpty) {
+      if (source.isEmpty || city.isEmpty || prov.isEmpty || addr.isEmpty || place.isEmpty) {
         final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
           'lat': lat.toStringAsFixed(6),
           'lon': lng.toStringAsFixed(6),
@@ -1197,6 +1234,15 @@ class Core extends ChangeNotifier {
                   !nomPoi.toLowerCase().startsWith('kab')) {
                 nomPoi = 'Kecamatan $nomPoi';
               }
+              final nomPlace = (j['name'] ??
+                      a['amenity'] ??
+                      a['building'] ??
+                      a['office'] ??
+                      a['shop'] ??
+                      a['road'] ??
+                      '')
+                  .toString()
+                  .trim();
               final nomCity = (a['city'] ??
                       a['county'] ??
                       a['regency'] ??
@@ -1208,11 +1254,18 @@ class Core extends ChangeNotifier {
               final nomAddr = (j['display_name'] ?? '').toString().trim();
 
               if (poi.isEmpty) poi = nomPoi;
+              if (place.isEmpty) {
+                place = nomPlace.isNotEmpty
+                    ? nomPlace
+                    : nomAddr.isNotEmpty
+                        ? nomAddr.split(',').first.trim()
+                        : nomPoi;
+              }
               if (city.isEmpty) city = nomCity;
               if (prov.isEmpty) prov = nomProv;
               if (addr.isEmpty) addr = nomAddr;
               if (source.isEmpty &&
-                  (poi.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty)) {
+                  (poi.isNotEmpty || place.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty)) {
                 source = 'Nominatim';
               }
             }
@@ -1223,14 +1276,16 @@ class Core extends ChangeNotifier {
       }
 
       if (seq != _geoReqSeq) return;
-      if (poi.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty) {
+      if (poi.isNotEmpty || place.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty) {
         apiLocPoi = poi;
+        apiLocPlace = place;
         apiLocCity = city;
         apiLocProvince = prov;
         apiLocAddress = addr;
         apiLocSource = source;
         final p = await SharedPreferences.getInstance();
         await p.setString('apiLocPoi', apiLocPoi);
+        await p.setString('apiLocPlace', apiLocPlace);
         await p.setString('apiLocCity', apiLocCity);
         await p.setString('apiLocProvince', apiLocProvince);
         await p.setString('apiLocAddress', apiLocAddress);
