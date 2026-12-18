@@ -202,6 +202,109 @@ class SettingsPage extends StatelessWidget {
           ]),
         ),
         const SizedBox(height: 24),
+        const SectionLabel('AI ASSISTANT (GEMINI)'),
+        const SizedBox(height: 8),
+        Panel(
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SetupRow(
+                icon: Icons.auto_awesome,
+                title: 'Gemini API Key',
+                subtitle: core.geminiApiKey.isEmpty
+                    ? 'Belum diatur · Ketuk untuk memasukkan API Key dari aistudio.google.com'
+                    : 'Tersimpan (${core.geminiApiKey.length > 8 ? '${core.geminiApiKey.substring(0, 6)}••••' : '••••'})',
+                onTap: () => _showGeminiKeyDialog(context, core),
+              ),
+              Divider(height: 1, color: p.border),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Model Gemini (${core.geminiModels.length})',
+                            style: TextStyle(
+                              color: p.text,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: (core.syncingGeminiModels ||
+                                  core.geminiApiKey.isEmpty)
+                              ? null
+                              : () async {
+                                  final err = await core.syncGeminiModels();
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        err == null
+                                            ? 'Tersinkron ${core.geminiModels.length} model Gemini'
+                                            : 'Gagal sinkron model: $err',
+                                      ),
+                                      backgroundColor:
+                                          err != null ? Pal.red : null,
+                                    ),
+                                  );
+                                },
+                          icon: core.syncingGeminiModels
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2),
+                                )
+                              : const Icon(Icons.sync, size: 16),
+                          label: Text(
+                            core.syncingGeminiModels
+                                ? 'Menyinkronkan…'
+                                : 'Sinkron model',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Pal.lightBlue,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: const Size(0, 32),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (core.geminiModelsError != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        core.geminiModelsError!,
+                        style: const TextStyle(color: Pal.red, fontSize: 12),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final m in core.geminiModels)
+                          ChoiceChip(
+                            label:
+                                Text(m, style: const TextStyle(fontSize: 12)),
+                            selected: core.geminiModel == m,
+                            onSelected: (_) => core.setGeminiConfig(model: m),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
         Center(
           child: Text(
               core.nativeReady ? 'We HTTP · core loaded' : 'We HTTP · core not loaded',
@@ -243,6 +346,68 @@ Future<void> _showAddHostDialog(BuildContext context, Core core) async {
   ctrl.dispose();
   if (host != null && host.trim().isNotEmpty) {
     await core.addPassthroughHost(host);
+  }
+}
+
+Future<void> _showGeminiKeyDialog(BuildContext context, Core core) async {
+  final ctrl = TextEditingController(text: core.geminiApiKey);
+  final p = Pal.of(context);
+  final saved = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: p.surface,
+      title: Text('Gemini API Key', style: TextStyle(color: p.text)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Buat API key gratis di aistudio.google.com/apikey. Key disimpan lokal di perangkat ini.',
+            style: TextStyle(color: p.muted, fontSize: 12.5),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: ctrl,
+            autofocus: true,
+            obscureText: true,
+            style: mono.copyWith(color: p.text, fontSize: 13.5),
+            decoration: InputDecoration(
+              hintText: 'AIza...',
+              hintStyle: TextStyle(color: p.muted, fontSize: 13),
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v),
+          ),
+        ],
+      ),
+      actions: [
+        if (core.geminiApiKey.isNotEmpty)
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: const Text('Hapus', style: TextStyle(color: Pal.red)),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text('Batal', style: TextStyle(color: p.muted)),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, ctrl.text),
+          child: const Text('Simpan'),
+        ),
+      ],
+    ),
+  );
+  ctrl.dispose();
+  if (saved != null) {
+    await core.setGeminiConfig(apiKey: saved);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(saved.trim().isEmpty
+              ? 'Gemini API Key dihapus'
+              : 'Gemini API Key disimpan'),
+        ),
+      );
+    }
   }
 }
 

@@ -46,6 +46,7 @@ class MainActivity : FlutterActivity() {
         private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1002
         private const val PICK_RULES_REQUEST_CODE = 1003
         private const val LOCATION_PERMISSION_REQUEST_CODE = 1004
+        private const val EXPORT_RULES_REQUEST_CODE = 1005
         private const val MAX_RULES_FILE_BYTES = 8 * 1024 * 1024
     }
 
@@ -54,6 +55,9 @@ class MainActivity : FlutterActivity() {
     // null/empty = all apps; otherwise only these packages go through the VPN.
     private var pendingVpnApps: ArrayList<String>? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private var pendingExportResult: MethodChannel.Result? = null
+    private var pendingExportContent: String? = null
+    private var pendingExportFileName: String = "we-http-rules.htkrules"
     private var pendingLocPermResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -292,6 +296,38 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "exportRulesFile" -> {
+                val content = call.argument<String>("content") ?: ""
+                val fileName = call.argument<String>("fileName")?.takeIf { it.isNotBlank() }
+                    ?: "we-http-rules.htkrules"
+                pendingExportResult?.success(null)
+                pendingExportResult = result
+                pendingExportContent = content
+                pendingExportFileName = fileName
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_TITLE, fileName)
+                }
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, EXPORT_RULES_REQUEST_CODE)
+                } catch (_: ActivityNotFoundException) {
+                    pendingExportResult = null
+                    pendingExportContent = null
+                    activityScope.launch {
+                        try {
+                            val saved = withContext(Dispatchers.IO) {
+                                exportTextToDownloads(fileName, content)
+                            }
+                            result.success(saved)
+                        } catch (t: Throwable) {
+                            result.error("EXPORT_FAILED", t.message ?: t.javaClass.simpleName, null)
+                        }
+                    }
+                }
+            }
+
             "listApps" -> {
                 activityScope.launch {
                     try {
@@ -495,6 +531,43 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        if (requestCode == EXPORT_RULES_REQUEST_CODE) {
+            val pending = pendingExportResult
+            val content = pendingExportContent
+            val fallbackName = pendingExportFileName
+            pendingExportResult = null
+            pendingExportContent = null
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null || pending == null || content == null) {
+                pending?.success(null)
+                return
+            }
+            activityScope.launch {
+                try {
+                    val savedName = withContext(Dispatchers.IO) {
+                        contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: throw IllegalStateException("Cannot open destination file")
+                        var display = fallbackName
+                        contentResolver.query(
+                            uri,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { c ->
+                            if (c.moveToFirst()) c.getString(0)?.let { display = it }
+                        }
+                        display
+                    }
+                    pending.success(savedName)
+                } catch (t: Throwable) {
+                    pending.error("EXPORT_FAILED", t.message ?: t.javaClass.simpleName, null)
+                }
+            }
+            return
+        }
         if (requestCode == VPN_PREPARE_REQUEST_CODE) {
             val pending = pendingVpnResult
             pendingVpnResult = null
@@ -525,6 +598,48 @@ class MainActivity : FlutterActivity() {
             out.toByteArray()
         } ?: throw IllegalStateException("Cannot open file")
         return mapOf("name" to name, "text" to String(bytes, Charsets.UTF_8))
+    }
+
+    private fun exportTextToDownloads(fileName: String, text: String): String {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                contentResolver.delete(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                    arrayOf(fileName)
+                )
+            } catch (_: Exception) {
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("MediaStore failed to insert $fileName")
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: throw IllegalStateException("Unable to open output stream for $uri")
+            contentResolver.update(
+                uri,
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                null,
+                null
+            )
+            val downloadsDir =
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            return File(downloadsDir, fileName).absolutePath
+        } else {
+            val publicDownloads =
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            publicDownloads.mkdirs()
+            val outFile = File(publicDownloads, fileName)
+            outFile.writeBytes(bytes)
+            return outFile.absolutePath
+        }
     }
 
     @Synchronized

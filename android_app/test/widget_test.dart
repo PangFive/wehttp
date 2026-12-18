@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reqscope_mobile/core.dart';
+import 'package:reqscope_mobile/gemini_rules.dart';
 import 'package:reqscope_mobile/main.dart';
 import 'package:reqscope_mobile/rules.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -79,6 +80,8 @@ void main() {
           final raw = (call.arguments as Map)['json'] as String;
           storedRules = RuleModel.encodeList(RuleModel.parseJson(raw));
           return 0;
+        case 'exportRulesFile':
+          return (call.arguments as Map)['fileName'] as String? ?? 'we-http-rules.htkrules';
         case 'getRules':
           return storedRules;
         case 'getExchange':
@@ -289,5 +292,74 @@ void main() {
     expect(core.mockLocRunning, isFalse);
 
     core.dispose();
+  });
+
+  test('htkrules export round-trip and Gemini reply parser', () {
+    final original = [
+      RuleModel(
+        id: 1,
+        enabled: true,
+        title: 'Mock Profile',
+        method: 'POST',
+        kind: MatchKind.urlRegex,
+        pattern: r'https://api\.example\.com/v1/profile.*',
+        conditions: [
+          RuleCondition(type: 'JsonBody', json: '{"user":"alice"}'),
+          RuleCondition(type: 'Header', name: 'X-Env', value: 'prod'),
+        ],
+        action: RuleAction(
+          type: 'Transform',
+          reqJsonPatch: '[{"op":"replace","path":"/ok","value":true}]',
+          respStatus: 201,
+        ),
+      ),
+      RuleModel(
+        id: 2,
+        enabled: false,
+        title: 'Block Analytics',
+        method: 'ANY',
+        kind: MatchKind.hostIs,
+        pattern: 'analytics.example.com',
+        action: RuleAction(type: 'Close'),
+      ),
+    ];
+
+    final htk = RuleModel.encodeHtkRules(original);
+    final decoded = jsonDecode(htk) as Map<String, dynamic>;
+    expect(decoded['items'], isA<List>());
+    final parsed = RuleModel.parseJson(htk);
+    expect(parsed.length, 2);
+    expect(parsed[0].title, 'Mock Profile');
+    expect(parsed[0].method, 'POST');
+    expect(parsed[0].action.type, 'Transform');
+    expect(parsed[0].action.respStatus, 201);
+    expect(parsed[1].enabled, isFalse);
+    expect(parsed[1].action.type, 'Close');
+
+    const reply = '''
+Berikut rule yang saya buatkan untuk mock endpoint user:
+```json
+{
+  "enabled": true,
+  "title": "Mock User API",
+  "method": "GET",
+  "kind": "UrlContains",
+  "pattern": "/api/user",
+  "action": {
+    "Respond": {
+      "status": 200,
+      "headers": "Content-Type: application/json",
+      "body": "{\\"name\\":\\"Budi\\"}"
+    }
+  }
+}
+```
+''';
+    final (text, suggested) = GeminiRuleClient.parseReply(reply);
+    expect(text, contains('mock endpoint user'));
+    expect(suggested.length, 1);
+    expect(suggested.first.title, 'Mock User API');
+    expect(suggested.first.action.type, 'Respond');
+    expect(suggested.first.action.status, 200);
   });
 }

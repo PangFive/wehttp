@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'gemini_rules.dart';
 import 'rules.dart';
 
 /// One row of the traffic list (pollEvents item, see CONTRACT.md).
@@ -148,6 +149,13 @@ class Core extends ChangeNotifier {
   List<String> passthroughHosts = [];
   int _lastPassthroughVer = -1;
 
+  // Gemini AI assistant settings
+  String geminiApiKey = '';
+  String geminiModel = 'gemini-3.5-flash';
+  List<String> geminiModels = List<String>.from(kGeminiModels);
+  bool syncingGeminiModels = false;
+  String? geminiModelsError;
+
   // Mock Location state
   String mockLocState = 'stopped';
   bool hasLocationPermission = false;
@@ -207,6 +215,12 @@ class Core extends ChangeNotifier {
     selectedApps = (p.getStringList('apps') ?? [bpkpPackage]).toSet();
     autoPassthroughTls = p.getBool('autoPassthroughTls') ?? false;
     passthroughHosts = List<String>.from(p.getStringList('passthroughHosts') ?? const []);
+    geminiApiKey = p.getString('geminiApiKey') ?? '';
+    geminiModel = p.getString('geminiModel') ?? 'gemini-3.5-flash';
+    final cachedModels = p.getStringList('geminiModels');
+    if (cachedModels != null && cachedModels.isNotEmpty) {
+      geminiModels = cachedModels;
+    }
     mockLat = p.getDouble('mockLat') ?? -6.191240;
     mockLng = p.getDouble('mockLng') ?? 106.872110;
     mockAltitudeMode = p.getString('mockAltitudeMode') ?? 'auto';
@@ -534,6 +548,88 @@ class Core extends ChangeNotifier {
     if (text.trim().isEmpty) return (name, 'File is empty');
     final err = await setRules(text.trim());
     return (name, err);
+  }
+
+  /// Exports current [rules] as an HTTP Toolkit `.htkrules` file via system save picker.
+  /// Returns null when cancelled, otherwise (savedNameOrPath, errorOrNull).
+  Future<(String, String?)?> exportRulesFile({String? fileName}) async {
+    final content = RuleModel.encodeHtkRules(rules);
+    final now = DateTime.now();
+    final defaultName = fileName ??
+        'we-http-rules-${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}.htkrules';
+    try {
+      final saved = await _ch.invokeMethod<String>('exportRulesFile', {
+        'content': content,
+        'fileName': defaultName,
+      });
+      if (saved == null) return null;
+      return (saved, null);
+    } on PlatformException catch (e) {
+      return ('', e.message ?? e.code);
+    } on MissingPluginException {
+      return ('', 'Native bridge missing.');
+    }
+  }
+
+  Future<void> setGeminiConfig({String? apiKey, String? model}) async {
+    final p = await SharedPreferences.getInstance();
+    var keyChanged = false;
+    if (apiKey != null) {
+      final cleaned = apiKey.trim();
+      keyChanged = cleaned != geminiApiKey;
+      geminiApiKey = cleaned;
+      await p.setString('geminiApiKey', geminiApiKey);
+      if (geminiApiKey.isEmpty) {
+        geminiModels = List<String>.from(kGeminiModels);
+        geminiModelsError = null;
+        await p.remove('geminiModels');
+      }
+    }
+    if (model != null && model.trim().isNotEmpty) {
+      geminiModel = model.trim();
+      await p.setString('geminiModel', geminiModel);
+    }
+    notifyListeners();
+    if (keyChanged && geminiApiKey.isNotEmpty) {
+      unawaited(syncGeminiModels());
+    }
+  }
+
+  Future<String?> syncGeminiModels() async {
+    if (geminiApiKey.trim().isEmpty) {
+      geminiModelsError = 'API Key belum diisi';
+      notifyListeners();
+      return geminiModelsError;
+    }
+    syncingGeminiModels = true;
+    geminiModelsError = null;
+    notifyListeners();
+    try {
+      final fetched = await GeminiRuleClient.fetchModels(geminiApiKey);
+      if (fetched.isNotEmpty) {
+        geminiModels = fetched;
+        final p = await SharedPreferences.getInstance();
+        await p.setStringList('geminiModels', geminiModels);
+        if (!geminiModels.contains(geminiModel) ||
+            geminiModel.startsWith('gemini-2.')) {
+          geminiModel = geminiModels.firstWhere(
+            (m) => m == 'gemini-3.5-flash',
+            orElse: () => geminiModels.firstWhere(
+              (m) => m.contains('flash') && !m.contains('lite') && !m.startsWith('gemini-2.'),
+              orElse: () => geminiModels.first,
+            ),
+          );
+          await p.setString('geminiModel', geminiModel);
+        }
+      }
+      return null;
+    } catch (e) {
+      geminiModelsError = '$e'.replaceFirst('Exception: ', '');
+      return geminiModelsError;
+    } finally {
+      syncingGeminiModels = false;
+      notifyListeners();
+    }
   }
 
   Future<void> clear() async {

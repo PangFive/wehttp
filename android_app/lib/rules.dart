@@ -570,6 +570,19 @@ class RuleModel {
       const JsonEncoder.withIndent('  ')
           .convert(rules.map((r) => r.toJson()).toList());
 
+  /// Exports rules as an HTTP Toolkit-compatible `.htkrules` JSON document.
+  static String encodeHtkRules(List<RuleModel> rules) {
+    final items = <Map<String, dynamic>>[];
+    for (var i = 0; i < rules.length; i++) {
+      items.add(_ruleToHtkItem(rules[i], i + 1));
+    }
+    return const JsonEncoder.withIndent('  ').convert({
+      'id': 'root',
+      'title': 'We HTTP Rules',
+      'items': items,
+    });
+  }
+
   /// Parses either a native RuleModel JSON array (from CoreBridge.getRules) or
   /// an HTTP Toolkit .htkrules tree.
   static List<RuleModel> parseJson(String raw) {
@@ -806,4 +819,226 @@ RuleAction _parseHtkStep(Map<String, dynamic> step) {
       ),
     _ => RuleAction(type: 'Passthrough', headers: '', body: ''),
   };
+}
+
+Map<String, dynamic> _ruleToHtkItem(RuleModel r, int idx) {
+  final matchers = <Map<String, dynamic>>[];
+
+  if (!r.websocket && r.method.toUpperCase() != 'ANY') {
+    final m = r.method.toUpperCase();
+    final code = switch (m) {
+      'GET' => 0,
+      'POST' => 1,
+      'PUT' => 2,
+      'DELETE' => 3,
+      'PATCH' => 4,
+      'HEAD' => 5,
+      'OPTIONS' => 6,
+      _ => null,
+    };
+    matchers.add({
+      'type': 'method',
+      if (code != null) 'method': code,
+      'uiType': m,
+    });
+  }
+
+  final pat = r.pattern.trim();
+  switch (r.kind) {
+    case MatchKind.anything:
+      break;
+    case MatchKind.hostIs:
+      if (pat.isNotEmpty) {
+        matchers.add({'type': 'host', 'host': pat});
+      }
+      break;
+    case MatchKind.urlExact:
+      if (pat.isNotEmpty) {
+        matchers.add({'type': 'simple-path', 'path': pat});
+      }
+      break;
+    case MatchKind.urlContains:
+      if (pat.isNotEmpty) {
+        matchers.add({'type': 'simple-path', 'path': pat});
+      }
+      break;
+    case MatchKind.pathStarts:
+      if (pat.isNotEmpty) {
+        final escaped = RegExp.escape(pat).replaceAll('/', r'\/');
+        matchers.add({
+          'type': 'regex-path',
+          'regexSource': '^https?:\\/\\/[^\\/]+$escaped.*',
+          'regexFlags': '',
+        });
+      }
+      break;
+    case MatchKind.urlRegex:
+      if (pat.isNotEmpty) {
+        var src = pat;
+        var flags = '';
+        if (src.startsWith('(?i)')) {
+          src = src.substring(4);
+          flags = 'i';
+        }
+        matchers.add({
+          'type': 'regex-path',
+          'regexSource': src,
+          'regexFlags': flags,
+        });
+      }
+      break;
+  }
+
+  final headerMap = <String, String>{};
+  final queryMap = <String, String>{};
+
+  for (final c in r.conditions) {
+    switch (c.type) {
+      case 'Header':
+        if (c.name.trim().isNotEmpty) {
+          headerMap[c.name.trim()] = c.value;
+        }
+        break;
+      case 'Query':
+        if (c.name.trim().isNotEmpty) {
+          queryMap[c.name.trim()] = c.value;
+        }
+        break;
+      case 'ExactQuery':
+        if (c.query.trim().isNotEmpty) {
+          final parsed = Uri.splitQueryString(
+              c.query.trim().replaceFirst(RegExp(r'^\?'), ''));
+          queryMap.addAll(parsed);
+        }
+        break;
+      case 'ExactBody':
+        matchers.add({'type': 'raw-body', 'content': c.text});
+        break;
+      case 'BodyContains':
+        matchers.add({'type': 'raw-body-includes', 'content': c.text});
+        break;
+      case 'BodyRegex':
+        matchers.add({'type': 'raw-body-regexp', 'regexString': c.pattern});
+        break;
+      case 'JsonBodyExact':
+      case 'JsonBody':
+        try {
+          matchers.add({
+            'type': c.type == 'JsonBodyExact'
+                ? 'json-body'
+                : 'json-body-matching',
+            'body': jsonDecode(c.json.trim()),
+          });
+        } catch (_) {}
+        break;
+      case 'Protocol':
+        matchers.add({
+          'type': 'protocol',
+          'protocol': c.https ? 'https' : 'http',
+        });
+        break;
+      case 'Port':
+        matchers.add({'type': 'port', 'port': c.port});
+        break;
+    }
+  }
+
+  if (headerMap.isNotEmpty) {
+    matchers.add({'type': 'header', 'headers': headerMap});
+  }
+  if (queryMap.isNotEmpty) {
+    matchers.add({'type': 'query', 'queryObject': queryMap});
+  }
+
+  return {
+    'id': 'wehttp-rule-$idx',
+    'type': r.websocket ? 'websocket' : 'http',
+    'title': r.title.trim().isNotEmpty ? r.title.trim() : r.displayName,
+    'activated': r.enabled,
+    'matchers': matchers,
+    'steps': [_actionToHtkStep(r.action)],
+  };
+}
+
+Map<String, dynamic> _parseHeaderLinesToHtk(String raw) {
+  final out = <String, dynamic>{};
+  for (final line in raw.split('\n')) {
+    final s = line.trim();
+    if (s.isEmpty) continue;
+    if (s.startsWith('-')) {
+      final k = s.substring(1).trim();
+      if (k.isNotEmpty) out[k] = null;
+      continue;
+    }
+    final colon = s.indexOf(':');
+    if (colon > 0) {
+      final k = s.substring(0, colon).trim();
+      final v = s.substring(colon + 1).trim();
+      if (k.isNotEmpty) out[k] = v;
+    }
+  }
+  return out;
+}
+
+Map<String, dynamic> _actionToHtkStep(RuleAction a) {
+  switch (a.type) {
+    case 'Respond':
+      final hdrs = _parseHeaderLinesToHtk(a.headers);
+      return {
+        'type': 'simple',
+        'status': a.status,
+        if (hdrs.isNotEmpty) 'headers': hdrs,
+        'data': a.body,
+      };
+    case 'RespondFile':
+      final hdrs = _parseHeaderLinesToHtk(a.headers);
+      return {
+        'type': 'file',
+        'status': a.status,
+        if (hdrs.isNotEmpty) 'headers': hdrs,
+        'filePath': a.path,
+      };
+    case 'Transform':
+      final treq = <String, dynamic>{};
+      final tresp = <String, dynamic>{};
+      final reqHdrs = _parseHeaderLinesToHtk(a.reqHeaders);
+      if (reqHdrs.isNotEmpty) treq['updateHeaders'] = reqHdrs;
+      if (a.reqJsonPatch.trim().isNotEmpty) {
+        try {
+          treq['patchJsonBody'] = jsonDecode(a.reqJsonPatch.trim());
+        } catch (_) {}
+      }
+      if (a.respStatus >= 100 && a.respStatus <= 599) {
+        tresp['replaceStatus'] = a.respStatus;
+      }
+      final respHdrs = _parseHeaderLinesToHtk(a.respHeaders);
+      if (respHdrs.isNotEmpty) tresp['updateHeaders'] = respHdrs;
+      if (a.respJsonPatch.trim().isNotEmpty) {
+        try {
+          tresp['patchJsonBody'] = jsonDecode(a.respJsonPatch.trim());
+        } catch (_) {}
+      }
+      return {
+        'type': 'passthrough',
+        'uiType': 'req-res-transformer',
+        if (treq.isNotEmpty) 'transformRequest': treq,
+        if (tresp.isNotEmpty) 'transformResponse': tresp,
+      };
+    case 'Forward':
+      return {
+        'type': 'forward-to-location',
+        'forwardingTo': a.target.trim(),
+      };
+    case 'Delay':
+      return {
+        'type': 'delay',
+        'delayMs': a.ms,
+      };
+    case 'Close':
+      return {'type': 'close-connection'};
+    case 'Timeout':
+      return {'type': 'timeout'};
+    default:
+      return {'type': 'passthrough'};
+  }
 }

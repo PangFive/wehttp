@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core.dart';
+import '../gemini_rules.dart';
 import '../json_code.dart';
 import '../main.dart';
 import '../rules.dart';
@@ -16,6 +17,7 @@ class ModifyPage extends StatefulWidget {
 
 class _ModifyPageState extends State<ModifyPage> {
   bool _importing = false;
+  bool _exporting = false;
   bool _showJson = false;
   final _jsonCtl = JsonCodeController();
 
@@ -48,6 +50,44 @@ class _ModifyPageState extends State<ModifyPage> {
       _snack('Imported $n rule${n == 1 ? '' : 's'} from $name');
     } else {
       _snack(name.isEmpty ? err : '$name: $err', err: true);
+    }
+  }
+
+  Future<void> _export(Core core) async {
+    if (core.rules.isEmpty) {
+      _snack('Belum ada rule untuk di-export', err: true);
+      return;
+    }
+    setState(() => _exporting = true);
+    final r = await core.exportRulesFile();
+    if (!mounted) return;
+    setState(() => _exporting = false);
+    if (r == null) return;
+    final (saved, err) = r;
+    if (err == null) {
+      _snack('Exported ${core.rules.length} rules ke $saved');
+    } else {
+      _snack(err, err: true);
+    }
+  }
+
+  Future<void> _askGemini(Core core) async {
+    final generated = await showGeminiRuleAssistant(
+      context,
+      core: core,
+      singleRuleMode: false,
+    );
+    if (generated == null || generated.isEmpty || !mounted) return;
+    final next = [
+      ...generated.map((r) => r.copy()),
+      ...core.rules.map((r) => r.copy()),
+    ];
+    final err = await core.saveRules(next);
+    if (err != null) {
+      _snack(err, err: true);
+    } else {
+      _jsonCtl.text = core.rulesJson;
+      _snack('Ditambahkan ${generated.length} rule dari Gemini AI');
     }
   }
 
@@ -174,110 +214,174 @@ class _ModifyPageState extends State<ModifyPage> {
     final rules = core.rules;
     final activeCount = rules.where((r) => r.enabled).length;
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
+    return Stack(
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        ListView(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 88),
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Transform & Mock HTTP',
-                    style: TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      color: p.text,
-                      letterSpacing: -0.5,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Transform & Mock HTTP',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w800,
+                          color: p.text,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Rules run top to bottom. First enabled match wins.',
+                        style: TextStyle(color: p.muted, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+
+            // Slim primary action bar
+            Row(
+              children: [
+                Expanded(
+                  flex: 4,
+                  child: SizedBox(
+                    height: 36,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        textStyle: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                      onPressed: () => _openEditor(core),
+                      icon: const Icon(Icons.add, size: 17),
+                      label: const Text('Add rule'),
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Rules run top to bottom. First enabled match wins.',
-                    style: TextStyle(color: p.muted, fontSize: 13.5),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 3,
+                  child: SizedBox(
+                    height: 36,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        textStyle: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                      onPressed: _importing ? null : () => _import(core),
+                      icon: _importing
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.file_open_outlined, size: 15),
+                      label: const Text('Import'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 3,
+                  child: SizedBox(
+                    height: 36,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        textStyle: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                      onPressed: (_exporting || rules.isEmpty)
+                          ? null
+                          : () => _export(core),
+                      icon: _exporting
+                          ? const SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.file_download_outlined, size: 15),
+                      label: const Text('Export'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      _showJson = !_showJson;
+                      if (_showJson) _jsonCtl.text = core.rulesJson;
+                    });
+                  },
+                  icon: Icon(
+                    _showJson ? Icons.code_off : Icons.code,
+                    size: 15,
+                    color: Pal.lightBlue,
+                  ),
+                  label: Text(
+                    _showJson ? 'Hide JSON' : 'Raw JSON',
+                    style: const TextStyle(
+                        color: Pal.lightBlue, fontSize: 12.5),
+                  ),
+                ),
+                if (rules.isNotEmpty) ...[
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      Clipboard.setData(
+                          ClipboardData(text: RuleModel.encodeHtkRules(rules)));
+                      _snack('.htkrules JSON copied');
+                    },
+                    icon: const Icon(Icons.ios_share,
+                        size: 15, color: Pal.lightBlue),
+                    label: const Text(
+                      'Copy .htkrules',
+                      style:
+                          TextStyle(color: Pal.lightBlue, fontSize: 12.5),
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: 'Clear all rules',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _confirmClear(core),
+                    icon: const Icon(Icons.delete_sweep_outlined,
+                        size: 20, color: Pal.red),
                   ),
                 ],
-              ),
+              ],
             ),
-          ],
-        ),
-        const SizedBox(height: 16),
-
-        // Primary action buttons
-        Row(
-          children: [
-            Expanded(
-              child: SizedBox(
-                height: 46,
-                child: FilledButton.icon(
-                  onPressed: () => _openEditor(core),
-                  icon: const Icon(Icons.add, size: 20),
-                  label: const Text('Add rule'),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: SizedBox(
-                height: 46,
-                child: OutlinedButton.icon(
-                  onPressed: _importing ? null : () => _import(core),
-                  icon: _importing
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.file_open_outlined, size: 18),
-                  label: const Text('Import .htkrules'),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            TextButton.icon(
-              onPressed: () {
-                setState(() {
-                  _showJson = !_showJson;
-                  if (_showJson) _jsonCtl.text = core.rulesJson;
-                });
-              },
-              icon: Icon(
-                _showJson ? Icons.code_off : Icons.code,
-                size: 16,
-                color: Pal.lightBlue,
-              ),
-              label: Text(
-                _showJson ? 'Hide JSON' : 'Raw JSON',
-                style: const TextStyle(color: Pal.lightBlue),
-              ),
-            ),
-            if (rules.isNotEmpty) ...[
-              TextButton.icon(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: core.rulesJson));
-                  _snack('Rules JSON copied');
-                },
-                icon: const Icon(Icons.ios_share, size: 16, color: Pal.lightBlue),
-                label: const Text(
-                  'Copy JSON',
-                  style: TextStyle(color: Pal.lightBlue),
-                ),
-              ),
-              const Spacer(),
-              IconButton(
-                tooltip: 'Clear all rules',
-                onPressed: () => _confirmClear(core),
-                icon: const Icon(Icons.delete_sweep_outlined, color: Pal.red),
-              ),
-            ],
-          ],
-        ),
 
         const SizedBox(height: 8),
         SectionLabel(
@@ -362,6 +466,46 @@ class _ModifyPageState extends State<ModifyPage> {
             ],
           ),
         ],
+      ],
+        ),
+        Positioned(
+          right: 16,
+          bottom: 16,
+          child: Tooltip(
+            message: 'Chat dengan AI Gemini',
+            child: Material(
+              color: Colors.transparent,
+              elevation: 6,
+              shadowColor: Pal.blue.withValues(alpha: 0.45),
+              shape: const CircleBorder(),
+              child: InkWell(
+                onTap: () => _askGemini(core),
+                customBorder: const CircleBorder(),
+                child: Ink(
+                  width: 54,
+                  height: 54,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: const LinearGradient(
+                      colors: [Pal.blue, Pal.pop],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.22),
+                      width: 1,
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.auto_awesome,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -689,6 +833,47 @@ class _RuleEditorPageState extends State<RuleEditorPage> {
     a.ms = int.tryParse(_delayCtl.text.trim()) ?? a.ms;
   }
 
+  void _applyFromRule(RuleModel updated) {
+    setState(() {
+      _r = updated.copy(newId: _r.id);
+      final a = _r.action;
+      _titleCtl.text = _r.title;
+      _patternCtl.text = _r.pattern;
+      _statusCtl.text = '${a.status}';
+      _headersCtl.text = a.headers;
+      _bodyCtl.text = a.body;
+      _filePathCtl.text = a.path;
+      _reqHeadersCtl.text = a.reqHeaders;
+      _reqFindCtl.text = a.reqFind;
+      _reqReplaceCtl.text = a.reqReplace;
+      _reqPatchCtl.text = a.reqJsonPatch;
+      _respStatusCtl.text = a.respStatus == 0 ? '' : '${a.respStatus}';
+      _respHeadersCtl.text = a.respHeaders;
+      _respFindCtl.text = a.respFind;
+      _respReplaceCtl.text = a.respReplace;
+      _respPatchCtl.text = a.respJsonPatch;
+      _forwardCtl.text = a.target;
+      _delayCtl.text = '${a.ms}';
+    });
+  }
+
+  Future<void> _openGeminiAssistant() async {
+    _syncFromControllers();
+    final core = CoreScope.of(context);
+    final res = await showGeminiRuleAssistant(
+      context,
+      core: core,
+      currentRule: _r.copy(),
+      singleRuleMode: true,
+    );
+    if (res == null || res.isEmpty || !mounted) return;
+    _applyFromRule(res.first);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+          content: Text('Rule diperbarui dari Gemini AI — silakan cek lalu Save')),
+    );
+  }
+
   void _save() {
     _syncFromControllers();
     final problems = _r.problems();
@@ -730,8 +915,42 @@ class _RuleEditorPageState extends State<RuleEditorPage> {
           ),
         ],
       ),
+      floatingActionButton: Tooltip(
+        message: 'Edit rule dengan AI Gemini',
+        child: Material(
+          color: Colors.transparent,
+          elevation: 6,
+          shadowColor: Pal.blue.withValues(alpha: 0.45),
+          shape: const CircleBorder(),
+          child: InkWell(
+            onTap: _openGeminiAssistant,
+            customBorder: const CircleBorder(),
+            child: Ink(
+              width: 54,
+              height: 54,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: const LinearGradient(
+                  colors: [Pal.blue, Pal.pop],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.22),
+                  width: 1,
+                ),
+              ),
+              child: const Icon(
+                Icons.auto_awesome,
+                color: Colors.white,
+                size: 24,
+              ),
+            ),
+          ),
+        ),
+      ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
         children: [
           // Name & Enabled toggle
           Panel(
