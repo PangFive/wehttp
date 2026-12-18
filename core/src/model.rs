@@ -1451,8 +1451,24 @@ fn first_non_empty<'a>(items: &[&'a str]) -> &'a str {
         .unwrap_or("")
 }
 
+fn is_mode_presensi_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "mode_presensi" | "modepresensi"
+    )
+}
+
+fn parse_json_i64(v: &serde_json::Value) -> Option<i64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
 fn resolve_poi_value<'a>(
     cfg: &'a LocationOverrideConfig,
+    mode_presensi: Option<i64>,
     has_address: bool,
     orig_poi: &str,
     orig_city: &str,
@@ -1462,6 +1478,20 @@ fn resolve_poi_value<'a>(
         "city" => first_non_empty(&[&cfg.city, &cfg.point_of_interest, &cfg.poi_place]),
         "district" => first_non_empty(&[&cfg.point_of_interest, &cfg.city, &cfg.poi_place]),
         _ => {
+            // Primary: detect directly from mode_presensi when present
+            // 0 = WFO (nama kantor/tempat), 1 = WFH (kecamatan), 2 = DL (kota/kab),
+            // 3 = DLDK, 6 = Translok, 7 = Tugas Luar Kantor (nama tempat)
+            if let Some(mode) = mode_presensi {
+                match mode {
+                    1 => return first_non_empty(&[&cfg.point_of_interest, &cfg.city, &cfg.poi_place]),
+                    2 => return first_non_empty(&[&cfg.city, &cfg.point_of_interest, &cfg.poi_place]),
+                    0 | 3 | 6 | 7 => {
+                        return first_non_empty(&[&cfg.poi_place, &cfg.point_of_interest, &cfg.city]);
+                    }
+                    _ => {}
+                }
+            }
+            // Fallback for payloads without mode_presensi
             if has_address {
                 return first_non_empty(&[&cfg.poi_place, &cfg.point_of_interest, &cfg.city]);
             }
@@ -1524,6 +1554,13 @@ fn rewrite_json_location(
             let has_lat = map.iter().any(|(k, v)| is_lat_key(k) && is_numeric_json_val(v));
             let has_lng = map.iter().any(|(k, v)| is_lng_key(k) && is_numeric_json_val(v));
             if has_lat && has_lng {
+                let mode_presensi = map.iter().find_map(|(k, v)| {
+                    if is_mode_presensi_key(k) {
+                        parse_json_i64(v)
+                    } else {
+                        None
+                    }
+                });
                 let has_address = map.iter().any(|(k, v)| {
                     is_address_key(k)
                         && matches!(v, serde_json::Value::String(s) if !s.trim().is_empty())
@@ -1553,7 +1590,13 @@ fn rewrite_json_location(
                     } else if cfg.override_address {
                         if is_poi_key(k) {
                             let orig_poi = v.as_str().unwrap_or("").to_string();
-                            let poi_val = resolve_poi_value(cfg, has_address, &orig_poi, &orig_city);
+                            let poi_val = resolve_poi_value(
+                                cfg,
+                                mode_presensi,
+                                has_address,
+                                &orig_poi,
+                                &orig_city,
+                            );
                             if replace_string_json_val(v, poi_val) {
                                 changed.insert("poi");
                             }
@@ -1594,6 +1637,13 @@ fn rewrite_kv_pairs(
     if !(has_lat && has_lng) {
         return false;
     }
+    let mode_presensi = pairs.iter().find_map(|(k, v)| {
+        if is_mode_presensi_key(k) {
+            v.trim().parse::<i64>().ok()
+        } else {
+            None
+        }
+    });
     let has_address = pairs
         .iter()
         .any(|(k, v)| is_address_key(k) && !v.trim().is_empty());
@@ -1621,7 +1671,7 @@ fn rewrite_kv_pairs(
             modified = true;
         } else if cfg.override_address {
             if is_poi_key(k) {
-                let poi_val = resolve_poi_value(cfg, has_address, v, &orig_city);
+                let poi_val = resolve_poi_value(cfg, mode_presensi, has_address, v, &orig_city);
                 if !poi_val.is_empty() {
                     *v = poi_val.to_string();
                     changed.insert("poi");

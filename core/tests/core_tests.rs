@@ -517,7 +517,21 @@ fn api_location_override_rewrites_json_form_and_query() {
     assert_eq!(v["provinsi"], "DKI Jakarta");
     assert_eq!(v["other"], "keep");
 
-    // 1b. WFH payload (no alamat, Kecamatan POI) -> Auto POI picks district
+    // 1b. WFO payload (mode_presensi: 0) -> Auto POI picks poi_place (office/place name)
+    let mut wfo_req = Req {
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "api.example.com".into(),
+        port: 443,
+        path: "/v1/checkin".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{"mode_presensi":0,"lat":1.12,"long":103.93,"point_of_interest":"Perwakilan BPKP","kota":"Kota Batam"}"#.to_vec(),
+    };
+    assert!(apply_location_override(&cfg, &mut wfo_req).is_some());
+    let wfo_v: serde_json::Value = serde_json::from_slice(&wfo_req.body).unwrap();
+    assert_eq!(wfo_v["point_of_interest"], "Monumen Nasional");
+
+    // 1c. WFH payload (mode_presensi: 1, even without 'Kecamatan ' prefix like 'Sekupang') -> Auto POI picks district
     let mut wfh_req = Req {
         method: "POST".into(),
         scheme: "https".into(),
@@ -525,13 +539,13 @@ fn api_location_override_rewrites_json_form_and_query() {
         port: 443,
         path: "/v1/checkin".into(),
         headers: vec![("Content-Type".into(), "application/json".into())],
-        body: br#"{"lat":1.12,"long":104.04,"point_of_interest":"Kecamatan Batam Kota","kota":"Kota Batam"}"#.to_vec(),
+        body: br#"{"mode_presensi":1,"lat":1.13,"long":103.97,"point_of_interest":"Sekupang","kota":"Kota Batam"}"#.to_vec(),
     };
     assert!(apply_location_override(&cfg, &mut wfh_req).is_some());
     let wfh_v: serde_json::Value = serde_json::from_slice(&wfh_req.body).unwrap();
     assert_eq!(wfh_v["point_of_interest"], "Kecamatan Gambir");
 
-    // 1c. DL payload (no alamat, POI == kota) -> Auto POI picks city
+    // 1d. DL payload (mode_presensi: 2) -> Auto POI picks city
     let mut dl_req = Req {
         method: "POST".into(),
         scheme: "https".into(),
@@ -539,7 +553,7 @@ fn api_location_override_rewrites_json_form_and_query() {
         port: 443,
         path: "/v1/checkin".into(),
         headers: vec![("Content-Type".into(), "application/json".into())],
-        body: br#"{"lat":1.12,"long":104.04,"point_of_interest":"Kota Batam","kota":"Kota Batam"}"#.to_vec(),
+        body: br#"{"mode_presensi":2,"lat":1.13,"long":103.97,"point_of_interest":"Kota Batam","kota":"Kota Batam"}"#.to_vec(),
     };
     assert!(apply_location_override(&cfg, &mut dl_req).is_some());
     let dl_v: serde_json::Value = serde_json::from_slice(&dl_req.body).unwrap();

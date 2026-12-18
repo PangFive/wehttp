@@ -408,7 +408,7 @@ class _LocationPageState extends State<LocationPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Mode POI Auto: DLDK/Translok (ada alamat) → Nama Tempat, DL → Kota, WFO/WFH → Kecamatan.',
+                  'Mode POI Auto (deteksi mode_presensi): 1 (WFH) → Kecamatan, 2 (DL) → Kota, 0/3/6/7 (WFO/DLDK/Translok) → Nama Tempat.',
                   style: TextStyle(color: p.muted, fontSize: 11.5),
                 ),
                 const SizedBox(height: 8),
@@ -432,7 +432,7 @@ class _LocationPageState extends State<LocationPage>
                   controller: placeCtrl,
                   style: TextStyle(color: p.text, fontSize: 13.5),
                   decoration: const InputDecoration(
-                    labelText: 'Nama Tempat / Gedung (DLDK / Translok)',
+                    labelText: 'Nama Tempat / Kantor (WFO / DLDK / Translok)',
                     hintText: 'Contoh: Kantor Wali Kota Batam / Ruko Greenland',
                   ),
                 ),
@@ -441,8 +441,8 @@ class _LocationPageState extends State<LocationPage>
                   controller: poiCtrl,
                   style: TextStyle(color: p.text, fontSize: 13.5),
                   decoration: const InputDecoration(
-                    labelText: 'Kecamatan (WFO / WFH)',
-                    hintText: 'Contoh: Kecamatan Batam Kota',
+                    labelText: 'Kecamatan (WFH)',
+                    hintText: 'Contoh: Kecamatan Batam Kota / Sekupang',
                   ),
                 ),
                 const SizedBox(height: 10),
