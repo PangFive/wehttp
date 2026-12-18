@@ -180,7 +180,20 @@ class Core extends ChangeNotifier {
   List<SavedLocation> savedLocations = [];
   String? mockLocError;
 
+  // Proxy-level API Location Override (works WITHOUT Android Developer Mode mock location)
+  bool apiLocEnabled = false;
+  bool apiLocOverrideAltitude = true;
+  bool apiLocOverrideAccuracy = true;
+  bool apiLocOverrideAddress = true;
+  String apiLocPoi = '';
+  String apiLocCity = '';
+  String apiLocProvince = '';
+  List<String> apiLocHosts = [];
+  bool fetchingAddress = false;
+  int _geoReqSeq = 0;
+
   bool get mockLocRunning => mockLocState == 'running';
+  bool get anyLocationMockActive => apiLocEnabled || mockLocRunning;
 
   String get altitudeSourceLabel => switch (mockAltitudeMode) {
         'real' => 'GPS Asli',
@@ -232,6 +245,14 @@ class Core extends ChangeNotifier {
     mockIntervalMs = p.getInt('mockIntervalMs') ?? 1000;
     mockAllProviders = p.getBool('mockAllProviders') ?? true;
     mapLayer = p.getString('mapLayer') ?? 'road';
+    apiLocEnabled = p.getBool('apiLocEnabled') ?? false;
+    apiLocOverrideAltitude = p.getBool('apiLocOverrideAltitude') ?? true;
+    apiLocOverrideAccuracy = p.getBool('apiLocOverrideAccuracy') ?? true;
+    apiLocOverrideAddress = p.getBool('apiLocOverrideAddress') ?? true;
+    apiLocPoi = p.getString('apiLocPoi') ?? '';
+    apiLocCity = p.getString('apiLocCity') ?? '';
+    apiLocProvince = p.getString('apiLocProvince') ?? '';
+    apiLocHosts = List<String>.from(p.getStringList('apiLocHosts') ?? const []);
     final rawSaved = p.getString('savedLocations');
     if (rawSaved != null && rawSaved.isNotEmpty) {
       try {
@@ -259,6 +280,7 @@ class Core extends ChangeNotifier {
       nativeReady = true;
       await _ch.invokeMethod('startProxy', {'port': proxyPort});
       await _pushPassthroughToCore();
+      await _pushLocationOverrideToCore();
       if (rulesJson.isNotEmpty) {
         await _ch.invokeMethod('setRules', {'json': rulesJson});
         await _syncRulesFromCore();
@@ -882,6 +904,9 @@ class Core extends ChangeNotifier {
         await _ch.invokeMethod('updateMockLocation', _mockLocationArgs());
       } catch (_) {}
     }
+    if (apiLocEnabled) {
+      await _pushLocationOverrideToCore();
+    }
   }
 
   Future<void> setMockAltitudeMode(String mode) async {
@@ -937,8 +962,14 @@ class Core extends ChangeNotifier {
         await _ch.invokeMethod('updateMockLocation', _mockLocationArgs());
       } catch (_) {}
     }
+    if (apiLocEnabled) {
+      await _pushLocationOverrideToCore();
+    }
     if (mockAltitudeMode == 'auto') {
       unawaited(fetchElevationForCurrentCoords());
+    }
+    if (apiLocOverrideAddress) {
+      unawaited(fetchAddressForCurrentCoords());
     }
   }
 
@@ -965,6 +996,155 @@ class Core extends ChangeNotifier {
       try {
         await _ch.invokeMethod('updateMockLocation', _mockLocationArgs());
       } catch (_) {}
+    }
+    if (apiLocEnabled) {
+      await _pushLocationOverrideToCore();
+    }
+  }
+
+  Future<void> _pushLocationOverrideToCore() async {
+    if (!nativeReady) return;
+    try {
+      final payload = jsonEncode({
+        'enabled': apiLocEnabled,
+        'lat': mockLat,
+        'lng': mockLng,
+        'altitude': mockAltitude,
+        'override_altitude': apiLocOverrideAltitude,
+        'override_accuracy': apiLocOverrideAccuracy,
+        'accuracy': mockAccuracy,
+        'override_address': apiLocOverrideAddress,
+        'point_of_interest': apiLocPoi,
+        'city': apiLocCity,
+        'province': apiLocProvince,
+        'hosts': apiLocHosts,
+      });
+      await _ch.invokeMethod('setLocationOverride', {'json': payload});
+    } catch (_) {}
+  }
+
+  Future<void> setApiLocationEnabled(bool v) async {
+    apiLocEnabled = v;
+    notifyListeners();
+    (await SharedPreferences.getInstance()).setBool('apiLocEnabled', v);
+    await _pushLocationOverrideToCore();
+    if (v && apiLocOverrideAddress && apiLocCity.isEmpty) {
+      unawaited(fetchAddressForCurrentCoords());
+    }
+  }
+
+  Future<void> setApiLocationOptions({
+    bool? overrideAltitude,
+    bool? overrideAccuracy,
+    bool? overrideAddress,
+    String? poi,
+    String? city,
+    String? province,
+    List<String>? hosts,
+  }) async {
+    final p = await SharedPreferences.getInstance();
+    if (overrideAltitude != null) {
+      apiLocOverrideAltitude = overrideAltitude;
+      await p.setBool('apiLocOverrideAltitude', apiLocOverrideAltitude);
+    }
+    if (overrideAccuracy != null) {
+      apiLocOverrideAccuracy = overrideAccuracy;
+      await p.setBool('apiLocOverrideAccuracy', apiLocOverrideAccuracy);
+    }
+    if (overrideAddress != null) {
+      apiLocOverrideAddress = overrideAddress;
+      await p.setBool('apiLocOverrideAddress', apiLocOverrideAddress);
+    }
+    if (poi != null) {
+      apiLocPoi = poi.trim();
+      await p.setString('apiLocPoi', apiLocPoi);
+    }
+    if (city != null) {
+      apiLocCity = city.trim();
+      await p.setString('apiLocCity', apiLocCity);
+    }
+    if (province != null) {
+      apiLocProvince = province.trim();
+      await p.setString('apiLocProvince', apiLocProvince);
+    }
+    if (hosts != null) {
+      apiLocHosts = hosts
+          .map(_normHost)
+          .where((h) => h.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+      await p.setStringList('apiLocHosts', apiLocHosts);
+    }
+    notifyListeners();
+    await _pushLocationOverrideToCore();
+    if (overrideAddress == true && apiLocCity.isEmpty) {
+      unawaited(fetchAddressForCurrentCoords());
+    }
+  }
+
+  /// Reverse-geocodes [mockLat], [mockLng] via Nominatim to populate POI/Kecamatan,
+  /// Kota/City, and Provinsi/State for API Location Override.
+  Future<void> fetchAddressForCurrentCoords() async {
+    final seq = ++_geoReqSeq;
+    final lat = mockLat;
+    final lng = mockLng;
+    fetchingAddress = true;
+    notifyListeners();
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
+        'lat': lat.toStringAsFixed(6),
+        'lon': lng.toStringAsFixed(6),
+        'format': 'jsonv2',
+        'addressdetails': '1',
+        'accept-language': 'id',
+      });
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
+      try {
+        final req = await client.getUrl(uri);
+        req.headers.set(HttpHeaders.userAgentHeader, 'WeHTTP-Android/1.1');
+        final resp = await req.close().timeout(const Duration(seconds: 10));
+        final body = await resp.transform(utf8.decoder).join();
+        if (seq != _geoReqSeq) return;
+        if (resp.statusCode == 200) {
+          final j = jsonDecode(body);
+          if (j is Map && j['address'] is Map) {
+            final a = j['address'] as Map;
+            final poi = (a['city_district'] ??
+                    a['suburb'] ??
+                    a['municipality'] ??
+                    a['village'] ??
+                    a['town'] ??
+                    '')
+                .toString()
+                .trim();
+            final city = (a['city'] ??
+                    a['county'] ??
+                    a['regency'] ??
+                    a['town'] ??
+                    '')
+                .toString()
+                .trim();
+            final prov = (a['state'] ?? a['region'] ?? '').toString().trim();
+            apiLocPoi = poi;
+            apiLocCity = city;
+            apiLocProvince = prov;
+            final p = await SharedPreferences.getInstance();
+            await p.setString('apiLocPoi', apiLocPoi);
+            await p.setString('apiLocCity', apiLocCity);
+            await p.setString('apiLocProvince', apiLocProvince);
+            await _pushLocationOverrideToCore();
+          }
+        }
+      } finally {
+        client.close(force: true);
+      }
+    } catch (_) {
+    } finally {
+      if (seq == _geoReqSeq) {
+        fetchingAddress = false;
+        notifyListeners();
+      }
     }
   }
 

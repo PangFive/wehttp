@@ -1175,12 +1175,426 @@ fn parse_htk_step(step: &serde_json::Value) -> Action {
     }
 }
 
+// ---------------------------------------------------------------- location override
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_accuracy() -> f64 {
+    6.5
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LocationOverrideConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub lat: f64,
+    #[serde(default)]
+    pub lng: f64,
+    #[serde(default)]
+    pub altitude: f64,
+    #[serde(default = "default_true")]
+    pub override_altitude: bool,
+    #[serde(default)]
+    pub override_accuracy: bool,
+    #[serde(default = "default_accuracy")]
+    pub accuracy: f64,
+    #[serde(default)]
+    pub override_address: bool,
+    #[serde(default)]
+    pub point_of_interest: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub province: String,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+}
+
+impl Default for LocationOverrideConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            lat: 0.0,
+            lng: 0.0,
+            altitude: 0.0,
+            override_altitude: true,
+            override_accuracy: false,
+            accuracy: default_accuracy(),
+            override_address: false,
+            point_of_interest: String::new(),
+            city: String::new(),
+            province: String::new(),
+            hosts: Vec::new(),
+        }
+    }
+}
+
+fn is_lat_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "lat"
+            | "latitude"
+            | "lintang"
+            | "gps_lat"
+            | "user_lat"
+            | "lokasi_lat"
+            | "cur_lat"
+            | "current_lat"
+            | "loc_lat"
+    )
+}
+
+fn is_lng_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "long"
+            | "lng"
+            | "lon"
+            | "longitude"
+            | "bujur"
+            | "gps_lng"
+            | "gps_long"
+            | "user_lng"
+            | "user_long"
+            | "lokasi_lng"
+            | "lokasi_long"
+            | "cur_lng"
+            | "cur_long"
+            | "current_lng"
+            | "current_long"
+            | "loc_lng"
+            | "loc_long"
+    )
+}
+
+fn is_alt_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "altitude" | "alt" | "elevation" | "ketinggian" | "gps_altitude"
+    )
+}
+
+fn is_acc_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "accuracy" | "acc" | "gps_accuracy" | "horizontal_accuracy"
+    )
+}
+
+fn is_poi_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "point_of_interest" | "poi" | "kecamatan" | "subdistrict" | "district" | "sub_locality" | "sublocality"
+    )
+}
+
+fn is_city_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "kota" | "city" | "kabupaten" | "locality"
+    )
+}
+
+fn is_province_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "provinsi" | "province" | "state" | "admin_area"
+    )
+}
+
+fn is_numeric_json_val(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Number(_) => true,
+        serde_json::Value::String(s) => s.trim().parse::<f64>().is_ok(),
+        _ => false,
+    }
+}
+
+fn replace_numeric_json_val(slot: &mut serde_json::Value, new_val: f64) -> bool {
+    match slot {
+        serde_json::Value::Number(_) => {
+            if let Some(n) = serde_json::Number::from_f64(new_val) {
+                *slot = serde_json::Value::Number(n);
+                return true;
+            }
+            false
+        }
+        serde_json::Value::String(s) => {
+            if s.trim().parse::<f64>().is_ok() {
+                *slot = serde_json::Value::String(format!("{new_val}"));
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn replace_string_json_val(slot: &mut serde_json::Value, new_val: &str) -> bool {
+    if new_val.trim().is_empty() {
+        return false;
+    }
+    if matches!(slot, serde_json::Value::String(_)) {
+        *slot = serde_json::Value::String(new_val.trim().to_string());
+        return true;
+    }
+    false
+}
+
+fn jittered_accuracy(base: f64) -> f64 {
+    let b = if base.is_finite() && base > 0.5 { base } else { 6.5 };
+    let nanos = (now_unix_ms() % 97) as f64 / 97.0; // 0.0 .. ~1.0
+    let delta = (nanos - 0.5) * 0.4; // +/- 0.2m
+    ((b + delta).max(1.0) * 1000.0).round() / 1000.0
+}
+
+fn host_matches_filter(host: &str, filters: &[String]) -> bool {
+    if filters.is_empty() {
+        return true;
+    }
+    let h = normalize_passthrough_host(host);
+    if h.is_empty() {
+        return false;
+    }
+    for raw in filters {
+        let pat = normalize_passthrough_host(raw);
+        if pat.is_empty() {
+            continue;
+        }
+        if h == pat {
+            return true;
+        }
+        if let Some(suffix) = pat.strip_prefix("*.") {
+            if h == suffix
+                || (h.len() > suffix.len()
+                    && h.ends_with(suffix)
+                    && h.as_bytes()[h.len() - suffix.len() - 1] == b'.')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn rewrite_json_location(
+    val: &mut serde_json::Value,
+    cfg: &LocationOverrideConfig,
+    changed: &mut BTreeSet<&'static str>,
+) {
+    match val {
+        serde_json::Value::Object(map) => {
+            let has_lat = map.iter().any(|(k, v)| is_lat_key(k) && is_numeric_json_val(v));
+            let has_lng = map.iter().any(|(k, v)| is_lng_key(k) && is_numeric_json_val(v));
+            if has_lat && has_lng {
+                for (k, v) in map.iter_mut() {
+                    if is_lat_key(k) && replace_numeric_json_val(v, cfg.lat) {
+                        changed.insert("lat");
+                    } else if is_lng_key(k) && replace_numeric_json_val(v, cfg.lng) {
+                        changed.insert("lng");
+                    } else if cfg.override_altitude && is_alt_key(k) && replace_numeric_json_val(v, cfg.altitude) {
+                        changed.insert("altitude");
+                    } else if cfg.override_accuracy
+                        && is_acc_key(k)
+                        && replace_numeric_json_val(v, jittered_accuracy(cfg.accuracy))
+                    {
+                        changed.insert("accuracy");
+                    } else if cfg.override_address {
+                        if is_poi_key(k) && replace_string_json_val(v, &cfg.point_of_interest) {
+                            changed.insert("poi");
+                        } else if is_city_key(k) && replace_string_json_val(v, &cfg.city) {
+                            changed.insert("city");
+                        } else if is_province_key(k) && replace_string_json_val(v, &cfg.province) {
+                            changed.insert("province");
+                        }
+                    }
+                }
+            }
+            for (_, child) in map.iter_mut() {
+                rewrite_json_location(child, cfg, changed);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                rewrite_json_location(item, cfg, changed);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_kv_pairs(
+    pairs: &mut [(String, String)],
+    cfg: &LocationOverrideConfig,
+    changed: &mut BTreeSet<&'static str>,
+) -> bool {
+    let has_lat = pairs
+        .iter()
+        .any(|(k, v)| is_lat_key(k) && v.trim().parse::<f64>().is_ok());
+    let has_lng = pairs
+        .iter()
+        .any(|(k, v)| is_lng_key(k) && v.trim().parse::<f64>().is_ok());
+    if !(has_lat && has_lng) {
+        return false;
+    }
+    let mut modified = false;
+    for (k, v) in pairs.iter_mut() {
+        if is_lat_key(k) && v.trim().parse::<f64>().is_ok() {
+            *v = format!("{}", cfg.lat);
+            changed.insert("lat");
+            modified = true;
+        } else if is_lng_key(k) && v.trim().parse::<f64>().is_ok() {
+            *v = format!("{}", cfg.lng);
+            changed.insert("lng");
+            modified = true;
+        } else if cfg.override_altitude && is_alt_key(k) && v.trim().parse::<f64>().is_ok() {
+            *v = format!("{}", cfg.altitude);
+            changed.insert("altitude");
+            modified = true;
+        } else if cfg.override_accuracy && is_acc_key(k) && v.trim().parse::<f64>().is_ok() {
+            *v = format!("{}", jittered_accuracy(cfg.accuracy));
+            changed.insert("accuracy");
+            modified = true;
+        } else if cfg.override_address {
+            if is_poi_key(k) && !cfg.point_of_interest.trim().is_empty() {
+                *v = cfg.point_of_interest.trim().to_string();
+                changed.insert("poi");
+                modified = true;
+            } else if is_city_key(k) && !cfg.city.trim().is_empty() {
+                *v = cfg.city.trim().to_string();
+                changed.insert("city");
+                modified = true;
+            } else if is_province_key(k) && !cfg.province.trim().is_empty() {
+                *v = cfg.province.trim().to_string();
+                changed.insert("province");
+                modified = true;
+            }
+        }
+    }
+    modified
+}
+
+fn url_decode_component(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn url_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push_str("%20");
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn parse_urlencoded(input: &str) -> Vec<(String, String)> {
+    input
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.split_once('=') {
+            Some((k, v)) => (url_decode_component(k), url_decode_component(v)),
+            None => (url_decode_component(part), String::new()),
+        })
+        .collect()
+}
+
+fn serialize_urlencoded(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", url_encode_component(k), url_encode_component(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+pub fn apply_location_override(cfg: &LocationOverrideConfig, req: &mut Req) -> Option<String> {
+    if !cfg.enabled || !host_matches_filter(&req.host, &cfg.hosts) {
+        return None;
+    }
+
+    let mut changed: BTreeSet<&'static str> = BTreeSet::new();
+
+    // 1. Check URL query string
+    if let Some((path_only, query)) = req.path.split_once('?') {
+        let mut pairs = parse_urlencoded(query);
+        if rewrite_kv_pairs(&mut pairs, cfg, &mut changed) {
+            req.path = format!("{path_only}?{}", serialize_urlencoded(&pairs));
+        }
+    }
+
+    // 2. Check request body (JSON or x-www-form-urlencoded)
+    if !req.body.is_empty() {
+        let decoded = decode_body(&req.headers, &req.body).unwrap_or_else(|_| req.body.clone());
+        let ct = header(&req.headers, "content-type")
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if ct.contains("application/x-www-form-urlencoded") {
+            if let Ok(text) = std::str::from_utf8(&decoded) {
+                let mut pairs = parse_urlencoded(text);
+                if rewrite_kv_pairs(&mut pairs, cfg, &mut changed) {
+                    remove_header(&mut req.headers, "content-encoding");
+                    req.body = serialize_urlencoded(&pairs).into_bytes();
+                    set_header(&mut req.headers, "Content-Length", &req.body.len().to_string());
+                }
+            }
+        } else if let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&decoded) {
+            let before = changed.len();
+            rewrite_json_location(&mut doc, cfg, &mut changed);
+            if changed.len() > before {
+                if let Ok(bytes) = serde_json::to_vec(&doc) {
+                    remove_header(&mut req.headers, "content-encoding");
+                    req.body = bytes;
+                    set_header(&mut req.headers, "Content-Length", &req.body.len().to_string());
+                }
+            }
+        }
+    }
+
+    if changed.is_empty() {
+        None
+    } else {
+        let list: Vec<&str> = changed.into_iter().collect();
+        Some(format!("API Location ({})", list.join(", ")))
+    }
+}
+
 // ---------------------------------------------------------------- shared
 
 pub struct Shared {
     pub exchanges: Mutex<VecDeque<Exchange>>,
     next_id: AtomicU64,
     pub rules: RwLock<Vec<Rule>>,
+    pub location_override: RwLock<LocationOverrideConfig>,
     pub capture_paused: AtomicBool,
     pub ignore_upstream_tls: AtomicBool,
     pub auto_passthrough_tls: AtomicBool,
@@ -1209,6 +1623,7 @@ impl Shared {
             exchanges: Mutex::new(VecDeque::with_capacity(256)),
             next_id: AtomicU64::new(1),
             rules: RwLock::new(Vec::new()),
+            location_override: RwLock::new(LocationOverrideConfig::default()),
             capture_paused: AtomicBool::new(false),
             ignore_upstream_tls: AtomicBool::new(false),
             auto_passthrough_tls: AtomicBool::new(false),
@@ -1287,6 +1702,23 @@ impl Shared {
             "hosts": hosts,
         })
         .to_string()
+    }
+
+    pub fn set_location_override_json(&self, json: &str) -> Result<(), String> {
+        let cfg: LocationOverrideConfig =
+            serde_json::from_str(json).map_err(|e| format!("invalid location override json: {e}"))?;
+        *self.location_override.write().unwrap() = cfg;
+        Ok(())
+    }
+
+    pub fn get_location_override_json(&self) -> String {
+        let cfg = self.location_override.read().unwrap().clone();
+        serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    pub fn apply_location_override(&self, req: &mut Req) -> Option<String> {
+        let cfg = self.location_override.read().unwrap().clone();
+        apply_location_override(&cfg, req)
     }
 
     pub fn capturing(&self) -> bool {

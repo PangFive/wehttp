@@ -364,6 +364,31 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "setLocationOverride" -> {
+                if (!ensureCoreLoaded(result)) return
+                val json = call.argument<String>("json") ?: "{}"
+                activityScope.launch {
+                    try {
+                        val rc = withContext(Dispatchers.IO) { CoreBridge.setLocationOverride(json) }
+                        result.success(rc)
+                    } catch (t: Throwable) {
+                        result.error("SET_LOC_OVERRIDE_ERROR", t.message ?: t.javaClass.simpleName, null)
+                    }
+                }
+            }
+
+            "getLocationOverride" -> {
+                if (!ensureCoreLoaded(result)) return
+                activityScope.launch {
+                    try {
+                        val json = withContext(Dispatchers.IO) { CoreBridge.getLocationOverride() }
+                        result.success(json)
+                    } catch (t: Throwable) {
+                        result.error("GET_LOC_OVERRIDE_ERROR", t.message ?: t.javaClass.simpleName, null)
+                    }
+                }
+            }
+
             "vpnState" -> {
                 result.success(ReqScopeVpnService.currentState)
             }

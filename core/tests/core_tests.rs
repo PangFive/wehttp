@@ -459,3 +459,108 @@ async fn auto_passthrough_tls_default_off_and_wildcard_matching() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn api_location_override_rewrites_json_form_and_query() {
+    use reqscope_core::model::{apply_location_override, LocationOverrideConfig};
+
+    let cfg = LocationOverrideConfig {
+        enabled: true,
+        lat: -6.2088,
+        lng: 106.8456,
+        altitude: 15.5,
+        override_altitude: true,
+        override_accuracy: true,
+        accuracy: 7.5,
+        override_address: true,
+        point_of_interest: "Kecamatan Gambir".into(),
+        city: "Jakarta Pusat".into(),
+        province: "DKI Jakarta".into(),
+        hosts: vec![],
+    };
+
+    // 1. JSON payload matching real-world location API
+    let mut json_req = Req {
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "api.example.com".into(),
+        port: 443,
+        path: "/v1/checkin".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{
+            "lat": 1.1244908,
+            "long": 104.0474139,
+            "altitude": 27.3,
+            "accuracy": 8.03,
+            "point_of_interest": "Kecamatan Batam Kota",
+            "kota": "Kota Batam",
+            "provinsi": "Kepulauan Riau",
+            "other": "keep"
+        }"#
+        .to_vec(),
+    };
+    let tag = apply_location_override(&cfg, &mut json_req).expect("should rewrite JSON");
+    assert!(tag.contains("lat") && tag.contains("lng") && tag.contains("altitude"));
+    let v: serde_json::Value = serde_json::from_slice(&json_req.body).unwrap();
+    assert_eq!(v["lat"], serde_json::json!(-6.2088));
+    assert_eq!(v["long"], serde_json::json!(106.8456));
+    assert_eq!(v["altitude"], serde_json::json!(15.5));
+    let acc = v["accuracy"].as_f64().unwrap();
+    assert!((acc - 7.5).abs() <= 0.3);
+    assert_eq!(v["point_of_interest"], "Kecamatan Gambir");
+    assert_eq!(v["kota"], "Jakarta Pusat");
+    assert_eq!(v["provinsi"], "DKI Jakarta");
+    assert_eq!(v["other"], "keep");
+
+    // 2. Non-location JSON (no lat/lng pair) must NOT be touched even if it has "alt" or "city"
+    let mut non_loc = Req {
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "api.example.com".into(),
+        port: 443,
+        path: "/v1/profile".into(),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: br#"{"alt": 99, "kota": "Bandung"}"#.to_vec(),
+    };
+    assert!(apply_location_override(&cfg, &mut non_loc).is_none());
+
+    // 3. Query string + host filter
+    let mut filtered_cfg = cfg.clone();
+    filtered_cfg.hosts = vec!["*.allowed.id".into()];
+    let mut q_blocked = Req {
+        method: "GET".into(),
+        scheme: "https".into(),
+        host: "other.com".into(),
+        port: 443,
+        path: "/loc?lat=1.1&lng=2.2&altitude=10".into(),
+        headers: vec![],
+        body: vec![],
+    };
+    assert!(apply_location_override(&filtered_cfg, &mut q_blocked).is_none());
+
+    let mut q_allowed = q_blocked.clone();
+    q_allowed.host = "app.allowed.id".into();
+    assert!(apply_location_override(&filtered_cfg, &mut q_allowed).is_some());
+    assert!(q_allowed.path.contains("lat=-6.2088"));
+    assert!(q_allowed.path.contains("lng=106.8456"));
+    assert!(q_allowed.path.contains("altitude=15.5"));
+
+    // 4. Form urlencoded body
+    let mut form_req = Req {
+        method: "POST".into(),
+        scheme: "https".into(),
+        host: "api.example.com".into(),
+        port: 443,
+        path: "/submit".into(),
+        headers: vec![(
+            "Content-Type".into(),
+            "application/x-www-form-urlencoded".into(),
+        )],
+        body: b"latitude=1.0&longitude=104.0&altitude=20".to_vec(),
+    };
+    assert!(apply_location_override(&cfg, &mut form_req).is_some());
+    let form_txt = String::from_utf8(form_req.body).unwrap();
+    assert!(form_txt.contains("latitude=-6.2088"));
+    assert!(form_txt.contains("longitude=106.8456"));
+    assert!(form_txt.contains("altitude=15.5"));
+}

@@ -323,3 +323,31 @@ pub extern "system" fn Java_id_reqscope_reqscope_1mobile_CoreBridge_getPassthrou
         })
         .resolve::<JsonErrorPolicy>()
 }
+
+#[no_mangle]
+pub extern "system" fn Java_id_reqscope_reqscope_1mobile_CoreBridge_setLocationOverride<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class_or_obj: JObject<'local>,
+    json: JString<'local>,
+) -> jint {
+    unowned_env
+        .with_env(|env| -> Result<jint, CoreError> {
+            let s = json.try_to_string(env)?;
+            crate::core_set_location_override(&s).map_err(CoreError::Core)?;
+            Ok(0)
+        })
+        .resolve::<NegOnePolicy>()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_id_reqscope_reqscope_1mobile_CoreBridge_getLocationOverride<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class_or_obj: JObject<'local>,
+) -> JString<'local> {
+    unowned_env
+        .with_env(|env| -> Result<JString<'local>, CoreError> {
+            let json = crate::core_get_location_override().map_err(CoreError::Core)?;
+            Ok(JString::from_str(env, json)?)
+        })
+        .resolve::<JsonErrorPolicy>()
+}

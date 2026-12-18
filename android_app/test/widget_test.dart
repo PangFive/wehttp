@@ -82,6 +82,10 @@ void main() {
           return 0;
         case 'exportRulesFile':
           return (call.arguments as Map)['fileName'] as String? ?? 'we-http-rules.htkrules';
+        case 'setLocationOverride':
+          return 0;
+        case 'getLocationOverride':
+          return '{}';
         case 'getRules':
           return storedRules;
         case 'getExchange':
@@ -275,10 +279,26 @@ void main() {
     expect(core.mockAltitude, 20.0);
 
     // Drag bottom sheet up to expanded snap size and wait for snap animation
-    await t.drag(find.text('Altitude'), const Offset(0, -300));
+    await t.drag(find.text('Altitude'), const Offset(0, -350));
     await t.pump();
     await t.pump(const Duration(milliseconds: 500));
-    await t.ensureVisible(find.text('Start Mock Location'));
+    await t.scrollUntilVisible(
+      find.text('Mock via API Proxy'),
+      150,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Mock via API Proxy'), findsOneWidget);
+
+    // Toggle API Proxy Location Override ON (no Developer Mode required)
+    await t.tap(find.byType(Switch).first);
+    await t.pump();
+    expect(core.apiLocEnabled, isTrue);
+
+    await t.scrollUntilVisible(
+      find.text('Start Mock Location'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
     await t.pump();
     expect(find.text('Start Mock Location'), findsOneWidget);
 

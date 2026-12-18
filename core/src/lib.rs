@@ -197,6 +197,14 @@ impl Engine {
         self.with_shared(|sh| sh.get_passthrough_config_json())
     }
 
+    pub fn set_location_override(&self, json: &str) -> Result<(), String> {
+        self.with_shared(|sh| sh.set_location_override_json(json))?
+    }
+
+    pub fn get_location_override(&self) -> Result<String, String> {
+        self.with_shared(|sh| sh.get_location_override_json())
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         self.with_shared(|sh| sh.clear_exchanges())
     }
@@ -276,6 +284,14 @@ pub fn core_set_passthrough(json: &str) -> Result<(), String> {
 
 pub fn core_get_passthrough() -> Result<String, String> {
     Engine::global()?.get_passthrough()
+}
+
+pub fn core_set_location_override(json: &str) -> Result<(), String> {
+    Engine::global()?.set_location_override(json)
+}
+
+pub fn core_get_location_override() -> Result<String, String> {
+    Engine::global()?.get_location_override()
 }
 
 pub fn core_clear() -> Result<(), String> {

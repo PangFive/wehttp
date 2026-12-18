@@ -45,6 +45,8 @@ object CoreBridge {
     external fun getRules(): String
     external fun setPassthrough(json: String): Int
     external fun getPassthrough(): String
+    external fun setLocationOverride(json: String): Int
+    external fun getLocationOverride(): String
     external fun clear(): Int
     external fun stats(): String
 }

@@ -1091,6 +1091,20 @@ async fn handle_one<S: AsyncRead + AsyncWrite + Unpin + Send>(
     }
 
     let id = recording.then(|| sh.add_exchange(Kind::Http, &req, peer.to_string(), source));
+
+    // Apply proxy-level API Location Override before rules / upstream
+    if let Some(loc_tag) = sh.apply_location_override(&mut req) {
+        if let Some(id) = id {
+            let r2 = req.clone();
+            sh.update(id, move |x| {
+                x.req = r2;
+                if x.mocked_by.is_none() {
+                    x.mocked_by = Some(loc_tag);
+                }
+            });
+        }
+    }
+
     let rule = sh.match_rule(&req);
     let mut resp_transform: Option<RespTransform> = None;
 

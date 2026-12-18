@@ -47,6 +47,9 @@ class _LocationPageState extends State<LocationPage>
         if (core.mockAltitudeMode == 'auto' && core.autoElevation == null) {
           unawaited(core.fetchElevationForCurrentCoords());
         }
+        if (core.apiLocOverrideAddress && core.apiLocCity.isEmpty) {
+          unawaited(core.fetchAddressForCurrentCoords());
+        }
         if (core.hasLocationPermission && !core.mockLocRunning) {
           unawaited(core.refreshRealGpsAltitude(requestIfNeeded: false));
         }
@@ -352,13 +355,190 @@ class _LocationPageState extends State<LocationPage>
     intCtrl.dispose();
   }
 
+  Future<void> _showApiAddressDialog(Core core) async {
+    final poiCtrl = TextEditingController(text: core.apiLocPoi);
+    final cityCtrl = TextEditingController(text: core.apiLocCity);
+    final provCtrl = TextEditingController(text: core.apiLocProvince);
+    final p = Pal.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        title: Text('Alamat API Location', style: TextStyle(color: p.text)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Otomatis diisi dari titik peta, atau sesuaikan manual agar cocok dengan format aplikasi target.',
+                style: TextStyle(color: p.muted, fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: poiCtrl,
+                style: TextStyle(color: p.text, fontSize: 13.5),
+                decoration: const InputDecoration(
+                  labelText: 'Point of Interest / Kecamatan',
+                  hintText: 'Contoh: Kecamatan Gambir',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: cityCtrl,
+                style: TextStyle(color: p.text, fontSize: 13.5),
+                decoration: const InputDecoration(
+                  labelText: 'Kota / Kabupaten',
+                  hintText: 'Contoh: Kota Jakarta Pusat',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: provCtrl,
+                style: TextStyle(color: p.text, fontSize: 13.5),
+                decoration: const InputDecoration(
+                  labelText: 'Provinsi',
+                  hintText: 'Contoh: DKI Jakarta',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Simpan'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await core.setApiLocationOptions(
+        poi: poiCtrl.text,
+        city: cityCtrl.text,
+        province: provCtrl.text,
+      );
+    }
+    poiCtrl.dispose();
+    cityCtrl.dispose();
+    provCtrl.dispose();
+  }
+
+  Future<void> _showApiHostsDialog(Core core) async {
+    final hostCtrl = TextEditingController();
+    final p = Pal.of(context);
+    var hosts = List<String>.from(core.apiLocHosts);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          backgroundColor: p.surface,
+          title: Text('Filter Host API', style: TextStyle(color: p.text)),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Kosongkan agar berlaku untuk semua host yang mengirim lat & long. Mendukung wildcard seperti *.example.go.id.',
+                  style: TextStyle(color: p.muted, fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: hostCtrl,
+                        style: mono.copyWith(color: p.text, fontSize: 13),
+                        decoration: const InputDecoration(
+                          hintText: 'api.example.com',
+                          isDense: true,
+                        ),
+                        onSubmitted: (v) {
+                          final cleaned = v.trim().toLowerCase();
+                          if (cleaned.isNotEmpty && !hosts.contains(cleaned)) {
+                            setDlg(() => hosts.add(cleaned));
+                            hostCtrl.clear();
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton(
+                      onPressed: () {
+                        final cleaned = hostCtrl.text.trim().toLowerCase();
+                        if (cleaned.isNotEmpty && !hosts.contains(cleaned)) {
+                          setDlg(() => hosts.add(cleaned));
+                          hostCtrl.clear();
+                        }
+                      },
+                      child: const Text('Tambah'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (hosts.isEmpty)
+                  Text(
+                    'Saat ini: Semua host (otomatis deteksi lat + long)',
+                    style: TextStyle(
+                      color: Pal.green,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  )
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final h in hosts)
+                        InputChip(
+                          label: Text(h, style: mono.copyWith(fontSize: 11.5)),
+                          onDeleted: () => setDlg(() => hosts.remove(h)),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            if (hosts.isNotEmpty)
+              TextButton(
+                onPressed: () => setDlg(() => hosts.clear()),
+                child: const Text('Semua Host'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                await core.setApiLocationOptions(hosts: hosts);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+    hostCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final core = CoreScope.of(context);
     final p = Pal.of(context);
 
     final point = LatLng(core.mockLat, core.mockLng);
-    final needsSetup = !core.hasLocationPermission || !core.isMockAppSelected;
+    final isMockActive = core.anyLocationMockActive;
+    final needsSetup = !core.apiLocEnabled &&
+        (!core.hasLocationPermission || !core.isMockAppSelected);
 
     SavedLocation? activePreset;
     for (final loc in core.savedLocations) {
@@ -403,9 +583,9 @@ class _LocationPageState extends State<LocationPage>
                                 : 0))
                         .clamp(5.0, 250.0),
                     useRadiusInMeter: true,
-                    color: (core.mockLocRunning ? Pal.green : Pal.pop)
+                    color: (isMockActive ? Pal.green : Pal.pop)
                         .withValues(alpha: 0.16),
-                    borderColor: (core.mockLocRunning ? Pal.green : Pal.pop)
+                    borderColor: (isMockActive ? Pal.green : Pal.pop)
                         .withValues(alpha: 0.75),
                     borderStrokeWidth: 1.5,
                   ),
@@ -421,7 +601,7 @@ class _LocationPageState extends State<LocationPage>
                     child: Icon(
                       Icons.location_on,
                       size: 44,
-                      color: core.mockLocRunning ? Pal.green : Pal.pop,
+                      color: isMockActive ? Pal.green : Pal.pop,
                       shadows: const [
                         Shadow(
                           color: Colors.black54,
@@ -506,7 +686,16 @@ class _LocationPageState extends State<LocationPage>
                         },
                       ),
                     const SizedBox(width: 4),
-                    _StatusPill(running: core.mockLocRunning),
+                    _StatusPill(
+                      running: isMockActive,
+                      label: core.apiLocEnabled && core.mockLocRunning
+                          ? 'API+GPS'
+                          : core.apiLocEnabled
+                              ? 'API ON'
+                              : core.mockLocRunning
+                                  ? 'GPS ON'
+                                  : 'OFF',
+                    ),
                   ],
                 ),
               ),
@@ -1118,7 +1307,221 @@ class _LocationPageState extends State<LocationPage>
 
                   const SizedBox(height: 12),
 
-                  // Primary full-width Start / Stop CTA button
+                  // API Proxy Location Override Card (NO Developer Mode needed!)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: p.lowlight,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: core.apiLocEnabled
+                            ? Pal.green.withValues(alpha: 0.55)
+                            : p.border,
+                        width: core.apiLocEnabled ? 1.3 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: (core.apiLocEnabled
+                                        ? Pal.green
+                                        : Pal.blue)
+                                    .withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                Icons.http_rounded,
+                                color: core.apiLocEnabled
+                                    ? Pal.green
+                                    : Pal.lightBlue,
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Mock via API Proxy',
+                                    style: TextStyle(
+                                      color: p.text,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Tanpa Developer Mode · Deteksi otomatis lat/long di HTTP API',
+                                    style:
+                                        TextStyle(color: p.muted, fontSize: 11),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch(
+                              value: core.apiLocEnabled,
+                              activeThumbColor: Pal.green,
+                              onChanged: (v) => core.setApiLocationEnabled(v),
+                            ),
+                          ],
+                        ),
+                        if (core.apiLocEnabled && !core.vpnOn) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: Pal.warn.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                  color: Pal.warn.withValues(alpha: 0.45)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.info_outline_rounded,
+                                    size: 15, color: Pal.warn),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    'Nyalakan Intercept (VPN) agar request API lokasi dicegat otomatis.',
+                                    style:
+                                        TextStyle(color: p.text, fontSize: 11.5),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            FilterChip(
+                              label: const Text('Altitude',
+                                  style: TextStyle(fontSize: 11.5)),
+                              selected: core.apiLocOverrideAltitude,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (v) => core.setApiLocationOptions(
+                                  overrideAltitude: v),
+                            ),
+                            FilterChip(
+                              label: const Text('Akurasi',
+                                  style: TextStyle(fontSize: 11.5)),
+                              selected: core.apiLocOverrideAccuracy,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (v) => core.setApiLocationOptions(
+                                  overrideAccuracy: v),
+                            ),
+                            FilterChip(
+                              label: const Text('Alamat (Kota/Prov)',
+                                  style: TextStyle(fontSize: 11.5)),
+                              selected: core.apiLocOverrideAddress,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (v) => core.setApiLocationOptions(
+                                  overrideAddress: v),
+                            ),
+                          ],
+                        ),
+                        if (core.apiLocOverrideAddress) ...[
+                          const SizedBox(height: 8),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => _showApiAddressDialog(core),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: p.surface,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: p.border),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.location_city_rounded,
+                                      size: 15, color: p.muted),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      core.fetchingAddress
+                                          ? 'Mengambil nama kecamatan/kota…'
+                                          : [
+                                              core.apiLocPoi,
+                                              core.apiLocCity,
+                                              core.apiLocProvince,
+                                            ]
+                                                  .where((s) => s.isNotEmpty)
+                                                  .isEmpty
+                                              ? 'Ketuk untuk isi POI / Kota / Provinsi'
+                                              : [
+                                                  core.apiLocPoi,
+                                                  core.apiLocCity,
+                                                  core.apiLocProvince,
+                                                ]
+                                                  .where((s) => s.isNotEmpty)
+                                                  .join(' · '),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          color: p.text, fontSize: 11.5),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(Icons.edit_outlined,
+                                      size: 14, color: p.muted),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => _showApiHostsDialog(core),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 2, vertical: 4),
+                            child: Row(
+                              children: [
+                                Icon(Icons.dns_outlined,
+                                    size: 14, color: p.muted),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    core.apiLocHosts.isEmpty
+                                        ? 'Target host: Semua host (otomatis)'
+                                        : 'Target host: ${core.apiLocHosts.join(', ')}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        color: p.muted, fontSize: 11.5),
+                                  ),
+                                ),
+                                Text(
+                                  'Filter',
+                                  style: const TextStyle(
+                                    color: Pal.lightBlue,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  // Secondary GPS Mock Location (Developer Mode) CTA button
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
@@ -1375,7 +1778,8 @@ class _SearchResult {
 
 class _StatusPill extends StatelessWidget {
   final bool running;
-  const _StatusPill({required this.running});
+  final String? label;
+  const _StatusPill({required this.running, this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -1396,7 +1800,7 @@ class _StatusPill extends StatelessWidget {
         ),
         const SizedBox(width: 5),
         Text(
-          running ? 'ACTIVE' : 'OFF',
+          label ?? (running ? 'ACTIVE' : 'OFF'),
           style: TextStyle(
             color: color,
             fontSize: 10.5,
