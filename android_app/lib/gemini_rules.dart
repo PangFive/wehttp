@@ -8,16 +8,35 @@ import 'rules.dart';
 import 'theme.dart';
 
 const kGeminiModels = [
-  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
+];
+
+const kGeminiFallbackOrder = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
   'gemini-3.8-flash',
 ];
+
+class GeminiChatResult {
+  final String text;
+  final String usedModel;
+  final bool fellBack;
+  const GeminiChatResult({
+    required this.text,
+    required this.usedModel,
+    this.fellBack = false,
+  });
+}
 
 class GeminiChatMessage {
   final String role; // 'user' | 'model'
   final String text;
   final String displayText;
   final List<RuleModel> suggestedRules;
+  final String? usedModel;
   final bool isError;
 
   const GeminiChatMessage({
@@ -25,6 +44,7 @@ class GeminiChatMessage {
     required this.text,
     required this.displayText,
     this.suggestedRules = const [],
+    this.usedModel,
     this.isError = false,
   });
 }
@@ -152,18 +172,13 @@ Aturan penting:
     }
   }
 
-  static Future<String> sendChat({
+  static Future<GeminiChatResult> sendChat({
     required String apiKey,
     required String model,
     required String systemPrompt,
     required List<GeminiChatMessage> history,
     required String userText,
   }) async {
-    final uri = Uri.https(
-      'generativelanguage.googleapis.com',
-      '/v1beta/models/$model:generateContent',
-    );
-
     final contents = <Map<String, dynamic>>[
       for (final m in history.where((e) => !e.isError))
         {
@@ -192,9 +207,13 @@ Aturan penting:
       },
     });
 
-    Future<String> attempt() async {
+    Future<String> callModel(String targetModel, Duration timeout) async {
+      final uri = Uri.https(
+        'generativelanguage.googleapis.com',
+        '/v1beta/models/$targetModel:generateContent',
+      );
       final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 20)
+        ..connectionTimeout = const Duration(seconds: 15)
         ..idleTimeout = const Duration(seconds: 30);
       try {
         final req = await client.postUrl(uri);
@@ -202,11 +221,8 @@ Aturan penting:
         req.headers.set('x-goog-api-key', apiKey.trim());
         req.headers.set(HttpHeaders.connectionHeader, 'close');
         req.add(utf8.encode(payload));
-        final resp = await req.close().timeout(const Duration(seconds: 120));
-        final body = await resp
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 120));
+        final resp = await req.close().timeout(timeout);
+        final body = await resp.transform(utf8.decoder).join().timeout(timeout);
 
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
           String msg = 'HTTP ${resp.statusCode}';
@@ -216,7 +232,7 @@ Aturan penting:
               msg = (errJson['error']['message'] ?? msg).toString();
             }
           } catch (_) {}
-          throw Exception(msg);
+          throw _GeminiHttpError(resp.statusCode, msg);
         }
 
         final parsed = jsonDecode(body);
@@ -230,7 +246,7 @@ Aturan penting:
                   .where((p) => p['thought'] != true)
                   .map((p) => (p['text'] ?? '').toString())
                   .where((s) => s.isNotEmpty)
-                  .join('\n');
+                  .join('');
               if (parts.isNotEmpty) return parts;
             }
           }
@@ -241,15 +257,37 @@ Aturan penting:
       }
     }
 
-    try {
-      return await attempt();
-    } on HttpException {
-      await Future.delayed(const Duration(milliseconds: 500));
-      return await attempt();
-    } on SocketException {
-      await Future.delayed(const Duration(milliseconds: 500));
-      return await attempt();
+    final candidates = <String>[
+      model,
+      for (final fb in kGeminiFallbackOrder)
+        if (fb != model) fb,
+    ];
+
+    Object? lastErr;
+    for (var i = 0; i < candidates.length; i++) {
+      final target = candidates[i];
+      final timeout = i == 0
+          ? const Duration(seconds: 18)
+          : const Duration(seconds: 30);
+      try {
+        final reply = await callModel(target, timeout);
+        return GeminiChatResult(
+          text: reply,
+          usedModel: target,
+          fellBack: i > 0,
+        );
+      } on _GeminiHttpError catch (e) {
+        lastErr = e;
+        // Do not fallback on auth/bad-request errors (400/401/403)
+        if (e.statusCode == 400 || e.statusCode == 401 || e.statusCode == 403) {
+          rethrow;
+        }
+        // Fallback on 404 / 429 / 500 / 503
+      } catch (e) {
+        lastErr = e;
+      }
     }
+    throw Exception(lastErr?.toString() ?? 'Semua model Gemini sedang sibuk');
   }
 
   /// Extracts RuleModel list from markdown ```json ... ``` blocks or raw JSON in Gemini's reply.
@@ -348,6 +386,15 @@ Aturan penting:
     r.id = id;
     return r;
   }
+}
+
+class _GeminiHttpError implements Exception {
+  final int statusCode;
+  final String message;
+  _GeminiHttpError(this.statusCode, this.message);
+
+  @override
+  String toString() => message;
 }
 
 /// Shows the Gemini AI assistant chat bottom sheet.
@@ -452,7 +499,7 @@ class _GeminiRuleChatSheetState extends State<_GeminiRuleChatSheet> {
     _scrollToBottom();
 
     try {
-      final reply = await GeminiRuleClient.sendChat(
+      final res = await GeminiRuleClient.sendChat(
         apiKey: apiKey,
         model: widget.core.geminiModel,
         systemPrompt: GeminiRuleClient.buildSystemPrompt(
@@ -462,23 +509,25 @@ class _GeminiRuleChatSheetState extends State<_GeminiRuleChatSheet> {
         history: historySnapshot,
         userText: text,
       );
-      final (displayText, suggested) = GeminiRuleClient.parseReply(reply);
+      final (displayText, suggested) = GeminiRuleClient.parseReply(res.text);
       if (!mounted) return;
       setState(() {
         _messages.add(GeminiChatMessage(
           role: 'model',
-          text: reply,
+          text: res.text,
           displayText: displayText,
           suggestedRules: suggested,
+          usedModel: res.fellBack ? res.usedModel : null,
         ));
       });
     } catch (e) {
       if (!mounted) return;
+      final cleanErr = '$e'.replaceFirst('Exception: ', '');
       setState(() {
         _messages.add(GeminiChatMessage(
           role: 'model',
-          text: '$e',
-          displayText: 'Gagal menghubungi Gemini: $e',
+          text: cleanErr,
+          displayText: 'Gagal menghubungi Gemini: $cleanErr',
           isError: true,
         ));
       });
@@ -841,6 +890,17 @@ class _GeminiRuleChatSheetState extends State<_GeminiRuleChatSheet> {
                                   height: 1.4,
                                 ),
                               ),
+                              if (m.usedModel != null) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Model utama sedang sibuk · dijawab oleh ${m.usedModel}',
+                                  style: TextStyle(
+                                    color: p.muted,
+                                    fontSize: 11,
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                              ],
                               if (m.suggestedRules.isNotEmpty) ...[
                                 const SizedBox(height: 10),
                                 for (final r in m.suggestedRules)

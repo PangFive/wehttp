@@ -151,7 +151,7 @@ class Core extends ChangeNotifier {
 
   // Gemini AI assistant settings
   String geminiApiKey = '';
-  String geminiModel = 'gemini-3.5-flash';
+  String geminiModel = 'gemini-3.5-flash-lite';
   List<String> geminiModels = List<String>.from(kGeminiModels);
   bool syncingGeminiModels = false;
   String? geminiModelsError;
@@ -216,7 +216,7 @@ class Core extends ChangeNotifier {
     autoPassthroughTls = p.getBool('autoPassthroughTls') ?? false;
     passthroughHosts = List<String>.from(p.getStringList('passthroughHosts') ?? const []);
     geminiApiKey = p.getString('geminiApiKey') ?? '';
-    geminiModel = p.getString('geminiModel') ?? 'gemini-3.5-flash';
+    geminiModel = p.getString('geminiModel') ?? 'gemini-3.5-flash-lite';
     final cachedModels = p.getStringList('geminiModels');
     if (cachedModels != null && cachedModels.isNotEmpty) {
       geminiModels = cachedModels;
@@ -613,9 +613,9 @@ class Core extends ChangeNotifier {
         if (!geminiModels.contains(geminiModel) ||
             geminiModel.startsWith('gemini-2.')) {
           geminiModel = geminiModels.firstWhere(
-            (m) => m == 'gemini-3.5-flash',
+            (m) => m == 'gemini-3.5-flash-lite',
             orElse: () => geminiModels.firstWhere(
-              (m) => m.contains('flash') && !m.contains('lite') && !m.startsWith('gemini-2.'),
+              (m) => m.contains('flash-lite') && !m.startsWith('gemini-2.'),
               orElse: () => geminiModels.first,
             ),
           );
