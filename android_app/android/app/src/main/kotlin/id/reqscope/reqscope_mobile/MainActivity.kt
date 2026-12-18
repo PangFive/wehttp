@@ -8,6 +8,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Address
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -27,6 +29,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -385,6 +388,23 @@ class MainActivity : FlutterActivity() {
                         result.success(json)
                     } catch (t: Throwable) {
                         result.error("GET_LOC_OVERRIDE_ERROR", t.message ?: t.javaClass.simpleName, null)
+                    }
+                }
+            }
+
+            "reverseGeocode" -> {
+                val lat = call.argument<Number>("lat")?.toDouble()
+                val lng = call.argument<Number>("lng")?.toDouble()
+                if (lat == null || lng == null) {
+                    result.success(null)
+                    return
+                }
+                activityScope.launch {
+                    try {
+                        val data = reverseGeocodeNative(lat, lng)
+                        result.success(data)
+                    } catch (_: Throwable) {
+                        result.success(null)
                     }
                 }
             }
@@ -773,6 +793,69 @@ class MainActivity : FlutterActivity() {
                 fallbackFile.absolutePath
             }
         }
+    }
+
+    private suspend fun reverseGeocodeNative(lat: Double, lng: Double): Map<String, String>? {
+        if (!Geocoder.isPresent()) return null
+        val geocoder = Geocoder(this, Locale("id", "ID"))
+        val addr: Address? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val deferred = CompletableDeferred<Address?>()
+            try {
+                geocoder.getFromLocation(lat, lng, 1, object : Geocoder.GeocodeListener {
+                    override fun onGeocode(addresses: MutableList<Address>) {
+                        deferred.complete(addresses.firstOrNull())
+                    }
+
+                    override fun onError(errorMessage: String?) {
+                        deferred.complete(null)
+                    }
+                })
+            } catch (_: Throwable) {
+                deferred.complete(null)
+            }
+            withTimeoutOrNull(6000L) { deferred.await() }
+        } else {
+            withTimeoutOrNull(6000L) {
+                withContext(Dispatchers.IO) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        geocoder.getFromLocation(lat, lng, 1)?.firstOrNull()
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+            }
+        }
+        if (addr == null) return null
+
+        fun clean(s: String?): String = s?.trim() ?: ""
+        val rawFeature = clean(addr.featureName)
+        // Skip bare house numbers, postal codes, or Plus Codes (e.g. "42FX+QR")
+        val feature = if (
+            rawFeature.isEmpty() ||
+            rawFeature.all { it.isDigit() || it == '-' || it == '/' || it == ' ' } ||
+            rawFeature.contains('+')
+        ) {
+            ""
+        } else {
+            rawFeature
+        }
+        val locality = clean(addr.locality)
+        val subLocality = clean(addr.subLocality)
+        val subAdminArea = clean(addr.subAdminArea)
+        val adminArea = clean(addr.adminArea)
+        val thoroughfare = clean(addr.thoroughfare)
+        val addressLine = clean(addr.getAddressLine(0))
+
+        return mapOf(
+            "featureName" to feature,
+            "locality" to locality,
+            "subLocality" to subLocality,
+            "subAdminArea" to subAdminArea,
+            "adminArea" to adminArea,
+            "thoroughfare" to thoroughfare,
+            "addressLine" to addressLine,
+        )
     }
 
     private fun openSecuritySettings() {

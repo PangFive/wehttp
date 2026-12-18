@@ -1210,6 +1210,8 @@ pub struct LocationOverrideConfig {
     #[serde(default)]
     pub province: String,
     #[serde(default)]
+    pub address: String,
+    #[serde(default)]
     pub hosts: Vec<String>,
 }
 
@@ -1227,6 +1229,7 @@ impl Default for LocationOverrideConfig {
             point_of_interest: String::new(),
             city: String::new(),
             province: String::new(),
+            address: String::new(),
             hosts: Vec::new(),
         }
     }
@@ -1302,6 +1305,19 @@ fn is_province_key(k: &str) -> bool {
     matches!(
         k.to_ascii_lowercase().as_str(),
         "provinsi" | "province" | "state" | "admin_area"
+    )
+}
+
+fn is_address_key(k: &str) -> bool {
+    matches!(
+        k.to_ascii_lowercase().as_str(),
+        "alamat"
+            | "address"
+            | "full_address"
+            | "alamat_lengkap"
+            | "formatted_address"
+            | "street_address"
+            | "lokasi_alamat"
     )
 }
 
@@ -1409,6 +1425,8 @@ fn rewrite_json_location(
                             changed.insert("city");
                         } else if is_province_key(k) && replace_string_json_val(v, &cfg.province) {
                             changed.insert("province");
+                        } else if is_address_key(k) && replace_string_json_val(v, &cfg.address) {
+                            changed.insert("address");
                         }
                     }
                 }
@@ -1470,6 +1488,10 @@ fn rewrite_kv_pairs(
             } else if is_province_key(k) && !cfg.province.trim().is_empty() {
                 *v = cfg.province.trim().to_string();
                 changed.insert("province");
+                modified = true;
+            } else if is_address_key(k) && !cfg.address.trim().is_empty() {
+                *v = cfg.address.trim().to_string();
+                changed.insert("address");
                 modified = true;
             }
         }

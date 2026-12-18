@@ -188,6 +188,8 @@ class Core extends ChangeNotifier {
   String apiLocPoi = '';
   String apiLocCity = '';
   String apiLocProvince = '';
+  String apiLocAddress = '';
+  String apiLocSource = '';
   List<String> apiLocHosts = [];
   bool fetchingAddress = false;
   int _geoReqSeq = 0;
@@ -252,6 +254,8 @@ class Core extends ChangeNotifier {
     apiLocPoi = p.getString('apiLocPoi') ?? '';
     apiLocCity = p.getString('apiLocCity') ?? '';
     apiLocProvince = p.getString('apiLocProvince') ?? '';
+    apiLocAddress = p.getString('apiLocAddress') ?? '';
+    apiLocSource = p.getString('apiLocSource') ?? '';
     apiLocHosts = List<String>.from(p.getStringList('apiLocHosts') ?? const []);
     final rawSaved = p.getString('savedLocations');
     if (rawSaved != null && rawSaved.isNotEmpty) {
@@ -1017,6 +1021,7 @@ class Core extends ChangeNotifier {
         'point_of_interest': apiLocPoi,
         'city': apiLocCity,
         'province': apiLocProvince,
+        'address': apiLocAddress,
         'hosts': apiLocHosts,
       });
       await _ch.invokeMethod('setLocationOverride', {'json': payload});
@@ -1028,7 +1033,7 @@ class Core extends ChangeNotifier {
     notifyListeners();
     (await SharedPreferences.getInstance()).setBool('apiLocEnabled', v);
     await _pushLocationOverrideToCore();
-    if (v && apiLocOverrideAddress && apiLocCity.isEmpty) {
+    if (v && apiLocOverrideAddress && (apiLocCity.isEmpty || apiLocAddress.isEmpty)) {
       unawaited(fetchAddressForCurrentCoords());
     }
   }
@@ -1040,6 +1045,7 @@ class Core extends ChangeNotifier {
     String? poi,
     String? city,
     String? province,
+    String? address,
     List<String>? hosts,
   }) async {
     final p = await SharedPreferences.getInstance();
@@ -1055,17 +1061,30 @@ class Core extends ChangeNotifier {
       apiLocOverrideAddress = overrideAddress;
       await p.setBool('apiLocOverrideAddress', apiLocOverrideAddress);
     }
+    var editedAddr = false;
     if (poi != null) {
       apiLocPoi = poi.trim();
       await p.setString('apiLocPoi', apiLocPoi);
+      editedAddr = true;
     }
     if (city != null) {
       apiLocCity = city.trim();
       await p.setString('apiLocCity', apiLocCity);
+      editedAddr = true;
     }
     if (province != null) {
       apiLocProvince = province.trim();
       await p.setString('apiLocProvince', apiLocProvince);
+      editedAddr = true;
+    }
+    if (address != null) {
+      apiLocAddress = address.trim();
+      await p.setString('apiLocAddress', apiLocAddress);
+      editedAddr = true;
+    }
+    if (editedAddr) {
+      apiLocSource = 'Manual';
+      await p.setString('apiLocSource', apiLocSource);
     }
     if (hosts != null) {
       apiLocHosts = hosts
@@ -1078,13 +1097,14 @@ class Core extends ChangeNotifier {
     }
     notifyListeners();
     await _pushLocationOverrideToCore();
-    if (overrideAddress == true && apiLocCity.isEmpty) {
+    if (overrideAddress == true && (apiLocCity.isEmpty || apiLocAddress.isEmpty)) {
       unawaited(fetchAddressForCurrentCoords());
     }
   }
 
-  /// Reverse-geocodes [mockLat], [mockLng] via Nominatim to populate POI/Kecamatan,
-  /// Kota/City, and Provinsi/State for API Location Override.
+  /// Reverse-geocodes [mockLat], [mockLng] using native Android Geocoder first
+  /// (consistent with Android app address formats: Kecamatan / Kota / Provinsi / Alamat),
+  /// with Nominatim OpenStreetMap as fallback.
   Future<void> fetchAddressForCurrentCoords() async {
     final seq = ++_geoReqSeq;
     final lat = mockLat;
@@ -1092,52 +1112,130 @@ class Core extends ChangeNotifier {
     fetchingAddress = true;
     notifyListeners();
     try {
-      final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
-        'lat': lat.toStringAsFixed(6),
-        'lon': lng.toStringAsFixed(6),
-        'format': 'jsonv2',
-        'addressdetails': '1',
-        'accept-language': 'id',
-      });
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
+      String poi = '';
+      String city = '';
+      String prov = '';
+      String addr = '';
+      String source = '';
+
+      // 1. Prefer native Android Geocoder for Android-consistent formatting
       try {
-        final req = await client.getUrl(uri);
-        req.headers.set(HttpHeaders.userAgentHeader, 'WeHTTP-Android/1.1');
-        final resp = await req.close().timeout(const Duration(seconds: 10));
-        final body = await resp.transform(utf8.decoder).join();
+        final raw = await _ch.invokeMethod<dynamic>(
+          'reverseGeocode',
+          {'lat': lat, 'lng': lng},
+        );
         if (seq != _geoReqSeq) return;
-        if (resp.statusCode == 200) {
-          final j = jsonDecode(body);
-          if (j is Map && j['address'] is Map) {
-            final a = j['address'] as Map;
-            final poi = (a['city_district'] ??
-                    a['suburb'] ??
-                    a['municipality'] ??
-                    a['village'] ??
-                    a['town'] ??
-                    '')
-                .toString()
-                .trim();
-            final city = (a['city'] ??
-                    a['county'] ??
-                    a['regency'] ??
-                    a['town'] ??
-                    '')
-                .toString()
-                .trim();
-            final prov = (a['state'] ?? a['region'] ?? '').toString().trim();
-            apiLocPoi = poi;
-            apiLocCity = city;
-            apiLocProvince = prov;
-            final p = await SharedPreferences.getInstance();
-            await p.setString('apiLocPoi', apiLocPoi);
-            await p.setString('apiLocCity', apiLocCity);
-            await p.setString('apiLocProvince', apiLocProvince);
-            await _pushLocationOverrideToCore();
+        if (raw is Map) {
+          final locality = (raw['locality'] ?? '').toString().trim();
+          final subLocality = (raw['subLocality'] ?? '').toString().trim();
+          final featureName = (raw['featureName'] ?? '').toString().trim();
+          final subAdminArea = (raw['subAdminArea'] ?? '').toString().trim();
+          final adminArea = (raw['adminArea'] ?? '').toString().trim();
+          final thoroughfare = (raw['thoroughfare'] ?? '').toString().trim();
+          final addressLine = (raw['addressLine'] ?? '').toString().trim();
+
+          poi = locality.isNotEmpty
+              ? locality
+              : subLocality.isNotEmpty
+                  ? subLocality
+                  : featureName.isNotEmpty
+                      ? featureName
+                      : subAdminArea;
+          city = subAdminArea.isNotEmpty ? subAdminArea : locality;
+          prov = adminArea;
+          addr = addressLine.isNotEmpty
+              ? addressLine
+              : [
+                  featureName,
+                  thoroughfare,
+                  subLocality,
+                  locality,
+                  subAdminArea,
+                  adminArea,
+                ].where((s) => s.isNotEmpty).toSet().join(', ');
+          if (poi.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty) {
+            source = 'Geocoder';
           }
         }
-      } finally {
-        client.close(force: true);
+      } catch (_) {}
+
+      // 2. Fallback to Nominatim OSM if Android Geocoder unavailable or incomplete
+      if (source.isEmpty || city.isEmpty || prov.isEmpty || addr.isEmpty) {
+        final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
+          'lat': lat.toStringAsFixed(6),
+          'lon': lng.toStringAsFixed(6),
+          'format': 'jsonv2',
+          'addressdetails': '1',
+          'accept-language': 'id',
+        });
+        final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
+        try {
+          final req = await client.getUrl(uri);
+          req.headers.set(HttpHeaders.userAgentHeader, 'WeHTTP-Android/1.2');
+          final resp = await req.close().timeout(const Duration(seconds: 10));
+          final body = await resp.transform(utf8.decoder).join();
+          if (seq != _geoReqSeq) return;
+          if (resp.statusCode == 200) {
+            final j = jsonDecode(body);
+            if (j is Map && j['address'] is Map) {
+              final a = j['address'] as Map;
+              final cc = (a['country_code'] ?? '').toString().toLowerCase();
+              final district =
+                  (a['city_district'] ?? a['municipality'] ?? '').toString().trim();
+              final fallbackPoi = (a['suburb'] ??
+                      a['village'] ??
+                      a['town'] ??
+                      j['name'] ??
+                      '')
+                  .toString()
+                  .trim();
+              String nomPoi = district.isNotEmpty ? district : fallbackPoi;
+              if (district.isNotEmpty &&
+                  cc == 'id' &&
+                  !nomPoi.toLowerCase().startsWith('kec') &&
+                  !nomPoi.toLowerCase().startsWith('kota ') &&
+                  !nomPoi.toLowerCase().startsWith('kab')) {
+                nomPoi = 'Kecamatan $nomPoi';
+              }
+              final nomCity = (a['city'] ??
+                      a['county'] ??
+                      a['regency'] ??
+                      a['town'] ??
+                      '')
+                  .toString()
+                  .trim();
+              final nomProv = (a['state'] ?? a['region'] ?? '').toString().trim();
+              final nomAddr = (j['display_name'] ?? '').toString().trim();
+
+              if (poi.isEmpty) poi = nomPoi;
+              if (city.isEmpty) city = nomCity;
+              if (prov.isEmpty) prov = nomProv;
+              if (addr.isEmpty) addr = nomAddr;
+              if (source.isEmpty &&
+                  (poi.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty)) {
+                source = 'Nominatim';
+              }
+            }
+          }
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      if (seq != _geoReqSeq) return;
+      if (poi.isNotEmpty || city.isNotEmpty || prov.isNotEmpty || addr.isNotEmpty) {
+        apiLocPoi = poi;
+        apiLocCity = city;
+        apiLocProvince = prov;
+        apiLocAddress = addr;
+        apiLocSource = source;
+        final p = await SharedPreferences.getInstance();
+        await p.setString('apiLocPoi', apiLocPoi);
+        await p.setString('apiLocCity', apiLocCity);
+        await p.setString('apiLocProvince', apiLocProvince);
+        await p.setString('apiLocAddress', apiLocAddress);
+        await p.setString('apiLocSource', apiLocSource);
+        await _pushLocationOverrideToCore();
       }
     } catch (_) {
     } finally {

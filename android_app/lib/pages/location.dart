@@ -47,7 +47,8 @@ class _LocationPageState extends State<LocationPage>
         if (core.mockAltitudeMode == 'auto' && core.autoElevation == null) {
           unawaited(core.fetchElevationForCurrentCoords());
         }
-        if (core.apiLocOverrideAddress && core.apiLocCity.isEmpty) {
+        if (core.apiLocOverrideAddress &&
+            (core.apiLocCity.isEmpty || core.apiLocAddress.isEmpty)) {
           unawaited(core.fetchAddressForCurrentCoords());
         }
         if (core.hasLocationPermission && !core.mockLocRunning) {
@@ -359,61 +360,128 @@ class _LocationPageState extends State<LocationPage>
     final poiCtrl = TextEditingController(text: core.apiLocPoi);
     final cityCtrl = TextEditingController(text: core.apiLocCity);
     final provCtrl = TextEditingController(text: core.apiLocProvince);
+    final addrCtrl = TextEditingController(text: core.apiLocAddress);
     final p = Pal.of(context);
+    var reloading = false;
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: p.surface,
-        title: Text('Alamat API Location', style: TextStyle(color: p.text)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          backgroundColor: p.surface,
+          title: Row(
             children: [
-              Text(
-                'Otomatis diisi dari titik peta, atau sesuaikan manual agar cocok dengan format aplikasi target.',
-                style: TextStyle(color: p.muted, fontSize: 12),
+              Expanded(
+                child: Text('Alamat API Location',
+                    style: TextStyle(color: p.text)),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: poiCtrl,
-                style: TextStyle(color: p.text, fontSize: 13.5),
-                decoration: const InputDecoration(
-                  labelText: 'Point of Interest / Kecamatan',
-                  hintText: 'Contoh: Kecamatan Gambir',
+              if (core.apiLocSource.isNotEmpty)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Pal.blue.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    core.apiLocSource,
+                    style: const TextStyle(
+                      color: Pal.lightBlue,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: cityCtrl,
-                style: TextStyle(color: p.text, fontSize: 13.5),
-                decoration: const InputDecoration(
-                  labelText: 'Kota / Kabupaten',
-                  hintText: 'Contoh: Kota Jakarta Pusat',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: provCtrl,
-                style: TextStyle(color: p.text, fontSize: 13.5),
-                decoration: const InputDecoration(
-                  labelText: 'Provinsi',
-                  hintText: 'Contoh: DKI Jakarta',
-                ),
-              ),
             ],
           ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Otomatis diambil via Android Geocoder (fallback Nominatim) dari pin peta, atau sesuaikan manual.',
+                  style: TextStyle(color: p.muted, fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: poiCtrl,
+                  style: TextStyle(color: p.text, fontSize: 13.5),
+                  decoration: const InputDecoration(
+                    labelText: 'Point of Interest / Kecamatan',
+                    hintText: 'Contoh: Kecamatan Batam Kota / nama tempat',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: cityCtrl,
+                  style: TextStyle(color: p.text, fontSize: 13.5),
+                  decoration: const InputDecoration(
+                    labelText: 'Kota / Kabupaten',
+                    hintText: 'Contoh: Kota Batam',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: provCtrl,
+                  style: TextStyle(color: p.text, fontSize: 13.5),
+                  decoration: const InputDecoration(
+                    labelText: 'Provinsi',
+                    hintText: 'Contoh: Kepulauan Riau',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: addrCtrl,
+                  maxLines: 2,
+                  style: TextStyle(color: p.text, fontSize: 13),
+                  decoration: const InputDecoration(
+                    labelText: 'Alamat Lengkap (alamat / address)',
+                    hintText: 'Contoh: Jl. Engku Putri, Batam Kota, Kota Batam',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: reloading
+                        ? null
+                        : () async {
+                            setDlg(() => reloading = true);
+                            await core.fetchAddressForCurrentCoords();
+                            if (!ctx.mounted) return;
+                            poiCtrl.text = core.apiLocPoi;
+                            cityCtrl.text = core.apiLocCity;
+                            provCtrl.text = core.apiLocProvince;
+                            addrCtrl.text = core.apiLocAddress;
+                            setDlg(() => reloading = false);
+                          },
+                    icon: reloading
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.my_location_rounded, size: 16),
+                    label: Text(
+                      reloading ? 'Mengambil…' : 'Ambil ulang dari pin peta',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Simpan'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Simpan'),
-          ),
-        ],
       ),
     );
     if (ok == true) {
@@ -421,11 +489,13 @@ class _LocationPageState extends State<LocationPage>
         poi: poiCtrl.text,
         city: cityCtrl.text,
         province: provCtrl.text,
+        address: addrCtrl.text,
       );
     }
     poiCtrl.dispose();
     cityCtrl.dispose();
     provCtrl.dispose();
+    addrCtrl.dispose();
   }
 
   Future<void> _showApiHostsDialog(Core core) async {
@@ -1420,7 +1490,7 @@ class _LocationPageState extends State<LocationPage>
                                   overrideAccuracy: v),
                             ),
                             FilterChip(
-                              label: const Text('Alamat (Kota/Prov)',
+                              label: const Text('Alamat & POI',
                                   style: TextStyle(fontSize: 11.5)),
                               selected: core.apiLocOverrideAddress,
                               visualDensity: VisualDensity.compact,
@@ -1448,31 +1518,72 @@ class _LocationPageState extends State<LocationPage>
                                       size: 15, color: p.muted),
                                   const SizedBox(width: 7),
                                   Expanded(
-                                    child: Text(
-                                      core.fetchingAddress
-                                          ? 'Mengambil nama kecamatan/kota…'
-                                          : [
-                                              core.apiLocPoi,
-                                              core.apiLocCity,
-                                              core.apiLocProvince,
-                                            ]
-                                                  .where((s) => s.isNotEmpty)
-                                                  .isEmpty
-                                              ? 'Ketuk untuk isi POI / Kota / Provinsi'
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          core.fetchingAddress
+                                              ? 'Mengambil alamat dari koordinat…'
                                               : [
                                                   core.apiLocPoi,
                                                   core.apiLocCity,
                                                   core.apiLocProvince,
                                                 ]
-                                                  .where((s) => s.isNotEmpty)
-                                                  .join(' · '),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          color: p.text, fontSize: 11.5),
+                                                      .where(
+                                                          (s) => s.isNotEmpty)
+                                                      .isEmpty
+                                                  ? 'Ketuk untuk isi POI / Kota / Provinsi / Alamat'
+                                                  : [
+                                                      core.apiLocPoi,
+                                                      core.apiLocCity,
+                                                      core.apiLocProvince,
+                                                    ]
+                                                      .where(
+                                                          (s) => s.isNotEmpty)
+                                                      .join(' · '),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: p.text,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        if (!core.fetchingAddress &&
+                                            core.apiLocAddress.isNotEmpty) ...[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            core.apiLocAddress,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                                color: p.muted, fontSize: 10.5),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                   ),
                                   const SizedBox(width: 4),
+                                  if (core.fetchingAddress)
+                                    const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 1.8),
+                                    )
+                                  else
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(6),
+                                      onTap: () =>
+                                          core.fetchAddressForCurrentCoords(),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(4),
+                                        child: Icon(Icons.refresh_rounded,
+                                            size: 15, color: p.muted),
+                                      ),
+                                    ),
+                                  const SizedBox(width: 2),
                                   Icon(Icons.edit_outlined,
                                       size: 14, color: p.muted),
                                 ],

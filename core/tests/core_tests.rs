@@ -476,6 +476,7 @@ fn api_location_override_rewrites_json_form_and_query() {
         point_of_interest: "Kecamatan Gambir".into(),
         city: "Jakarta Pusat".into(),
         province: "DKI Jakarta".into(),
+        address: "Jl. Medan Merdeka Barat No. 1, Gambir, Jakarta Pusat".into(),
         hosts: vec![],
     };
 
@@ -493,6 +494,7 @@ fn api_location_override_rewrites_json_form_and_query() {
             "altitude": 27.3,
             "accuracy": 8.03,
             "point_of_interest": "Kecamatan Batam Kota",
+            "alamat": "Ruko Greenland, Blok C No. 6",
             "kota": "Kota Batam",
             "provinsi": "Kepulauan Riau",
             "other": "keep"
@@ -508,6 +510,7 @@ fn api_location_override_rewrites_json_form_and_query() {
     let acc = v["accuracy"].as_f64().unwrap();
     assert!((acc - 7.5).abs() <= 0.3);
     assert_eq!(v["point_of_interest"], "Kecamatan Gambir");
+    assert_eq!(v["alamat"], "Jl. Medan Merdeka Barat No. 1, Gambir, Jakarta Pusat");
     assert_eq!(v["kota"], "Jakarta Pusat");
     assert_eq!(v["provinsi"], "DKI Jakarta");
     assert_eq!(v["other"], "keep");

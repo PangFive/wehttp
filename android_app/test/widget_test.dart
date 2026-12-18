@@ -86,6 +86,16 @@ void main() {
           return 0;
         case 'getLocationOverride':
           return '{}';
+        case 'reverseGeocode':
+          return {
+            'featureName': 'Kantor BPKP',
+            'locality': 'Kecamatan Matraman',
+            'subLocality': 'Utan Kayu Utara',
+            'subAdminArea': 'Kota Jakarta Timur',
+            'adminArea': 'Daerah Khusus Ibukota Jakarta',
+            'thoroughfare': 'Jl. Pramuka No. 33',
+            'addressLine': 'Jl. Pramuka No. 33, Utan Kayu Utara, Kec. Matraman, Kota Jakarta Timur, DKI Jakarta',
+          };
         case 'getRules':
           return storedRules;
         case 'getExchange':
@@ -292,7 +302,13 @@ void main() {
     // Toggle API Proxy Location Override ON (no Developer Mode required)
     await t.tap(find.byType(Switch).first);
     await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
     expect(core.apiLocEnabled, isTrue);
+    expect(core.apiLocPoi, 'Kecamatan Matraman');
+    expect(core.apiLocCity, 'Kota Jakarta Timur');
+    expect(core.apiLocProvince, 'Daerah Khusus Ibukota Jakarta');
+    expect(core.apiLocAddress, contains('Jl. Pramuka No. 33'));
+    expect(core.apiLocSource, 'Geocoder');
 
     await t.scrollUntilVisible(
       find.text('Start Mock Location'),
