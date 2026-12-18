@@ -1370,11 +1370,51 @@ fn replace_string_json_val(slot: &mut serde_json::Value, new_val: &str) -> bool 
     false
 }
 
+fn natural_entropy_u64() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let c = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or_else(|_| now_unix_ms());
+    // SplitMix64 mixing so rapid calls always vary naturally
+    let mut z = nanos.wrapping_add(c.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Produces a natural Android Location.getAccuracy() value: small jitter around
+/// `base` rounded to millimetres, then widened from IEEE-754 f32 -> f64
+/// (e.g. 4.304999828338623, 5.085000038146973) just like Android FusedLocation.
 fn jittered_accuracy(base: f64) -> f64 {
     let b = if base.is_finite() && base > 0.5 { base } else { 6.5 };
-    let nanos = (now_unix_ms() % 97) as f64 / 97.0; // 0.0 .. ~1.0
-    let delta = (nanos - 0.5) * 0.4; // +/- 0.2m
-    ((b + delta).max(1.0) * 1000.0).round() / 1000.0
+    let r = natural_entropy_u64();
+    let unit = ((r & 0xFFFF) as f64) / 65535.0; // 0.0 .. 1.0
+    let delta = (unit - 0.5) * 0.5; // +/- 0.25m
+    let mut milli = ((b + delta).max(1.0) * 1000.0).round() as i64;
+    // Avoid exact dyadic fractions (.000, .125, .250, .500, etc.)
+    if milli % 125 == 0 {
+        milli += if (r & 0x1_0000) == 0 { 3 } else { -3 };
+    }
+    ((milli as f64 / 1000.0) as f32) as f64
+}
+
+/// Produces a natural Android GNSS altitude: small +/- 0.4m drift in 0.1m steps,
+/// widened from IEEE-754 f32 -> f64 (e.g. 21.700000762939453, 11.300000190734863)
+/// so it never appears as an unnatural exact integer like 11.0.
+fn jittered_altitude(base: f64) -> f64 {
+    let b = if base.is_finite() { base } else { 0.0 };
+    let r = natural_entropy_u64();
+    let unit = ((r & 0xFFFF) as f64) / 65535.0; // 0.0 .. 1.0
+    let delta = (unit - 0.5) * 0.8; // +/- 0.4m
+    let mut tenths = ((b + delta) * 10.0).round() as i64;
+    // Avoid .0 and .5 (exact binary fractions) so f32 -> f64 matches real GNSS
+    if tenths.rem_euclid(5) == 0 {
+        tenths += if (r & 0x1_0000) == 0 { 1 } else { -1 };
+    }
+    ((tenths as f64 / 10.0) as f32) as f64
 }
 
 fn host_matches_filter(host: &str, filters: &[String]) -> bool {
@@ -1538,7 +1578,9 @@ fn rewrite_json_location(
                                 updated = true;
                             }
                             if arr.len() == 3 && cfg.override_altitude {
-                                if let Some(n) = serde_json::Number::from_f64(cfg.altitude) {
+                                if let Some(n) =
+                                    serde_json::Number::from_f64(jittered_altitude(cfg.altitude))
+                                {
                                     arr[2] = serde_json::Value::Number(n);
                                 }
                             }
@@ -1580,7 +1622,10 @@ fn rewrite_json_location(
                         changed.insert("lat");
                     } else if is_lng_key(k) && replace_numeric_json_val(v, cfg.lng) {
                         changed.insert("lng");
-                    } else if cfg.override_altitude && is_alt_key(k) && replace_numeric_json_val(v, cfg.altitude) {
+                    } else if cfg.override_altitude
+                        && is_alt_key(k)
+                        && replace_numeric_json_val(v, jittered_altitude(cfg.altitude))
+                    {
                         changed.insert("altitude");
                     } else if cfg.override_accuracy
                         && is_acc_key(k)
@@ -1662,7 +1707,7 @@ fn rewrite_kv_pairs(
             changed.insert("lng");
             modified = true;
         } else if cfg.override_altitude && is_alt_key(k) && v.trim().parse::<f64>().is_ok() {
-            *v = format!("{}", cfg.altitude);
+            *v = format!("{}", jittered_altitude(cfg.altitude));
             changed.insert("altitude");
             modified = true;
         } else if cfg.override_accuracy && is_acc_key(k) && v.trim().parse::<f64>().is_ok() {

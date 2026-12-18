@@ -508,9 +508,14 @@ fn api_location_override_rewrites_json_form_and_query() {
     let v: serde_json::Value = serde_json::from_slice(&json_req.body).unwrap();
     assert_eq!(v["lat"], serde_json::json!(-6.2088));
     assert_eq!(v["long"], serde_json::json!(106.8456));
-    assert_eq!(v["altitude"], serde_json::json!(15.5));
+    let alt = v["altitude"].as_f64().unwrap();
+    assert!((alt - 15.5).abs() <= 0.6);
+    assert!(alt.fract() != 0.0);
+    assert!((alt - (alt as f32) as f64).abs() < 1e-12);
     let acc = v["accuracy"].as_f64().unwrap();
-    assert!((acc - 7.5).abs() <= 0.3);
+    assert!((acc - 7.5).abs() <= 0.35);
+    assert!(acc.fract() != 0.0);
+    assert!((acc - (acc as f32) as f64).abs() < 1e-12);
     assert_eq!(v["point_of_interest"], "Monumen Nasional");
     assert_eq!(v["alamat"], "Jl. Medan Merdeka Barat No. 1, Gambir, Jakarta Pusat");
     assert_eq!(v["kota"], "Kota Jakarta Pusat");
@@ -618,7 +623,17 @@ fn api_location_override_rewrites_json_form_and_query() {
     assert!(apply_location_override(&filtered_cfg, &mut q_allowed).is_some());
     assert!(q_allowed.path.contains("lat=-6.2088"));
     assert!(q_allowed.path.contains("lng=106.8456"));
-    assert!(q_allowed.path.contains("altitude=15.5"));
+    let q_alt: f64 = q_allowed
+        .path
+        .split("altitude=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((q_alt - 15.5).abs() <= 0.6 && q_alt.fract() != 0.0);
 
     // 4. Form urlencoded body
     let mut form_req = Req {
@@ -637,5 +652,14 @@ fn api_location_override_rewrites_json_form_and_query() {
     let form_txt = String::from_utf8(form_req.body).unwrap();
     assert!(form_txt.contains("latitude=-6.2088"));
     assert!(form_txt.contains("longitude=106.8456"));
-    assert!(form_txt.contains("altitude=15.5"));
+    let f_alt: f64 = form_txt
+        .split("altitude=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((f_alt - 15.5).abs() <= 0.6 && f_alt.fract() != 0.0);
 }
