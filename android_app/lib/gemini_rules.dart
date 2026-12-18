@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'core.dart';
 import 'rules.dart';
@@ -52,15 +53,25 @@ class GeminiChatMessage {
 class GeminiRuleClient {
   static String buildSystemPrompt({
     RuleModel? currentRule,
+    List<RuleModel> existingRules = const [],
     bool singleRuleMode = true,
   }) {
     final modeNote = singleRuleMode
         ? 'User sedang membuat/mengedit SATU rule. Kembalikan 1 objek rule di dalam blok ```json ... ```.'
         : 'User sedang mengelola daftar rules. Kamu boleh mengembalikan 1 objek rule atau array beberapa rule di dalam blok ```json ... ```.';
 
-    final existingCtx = currentRule != null
-        ? '\n\nRule yang sedang dibuka user saat ini:\n```json\n${const JsonEncoder.withIndent('  ').convert(currentRule.toJson())}\n```'
-        : '';
+    String existingCtx = '';
+    if (currentRule != null) {
+      existingCtx =
+          '\n\nRule yang sedang dibuka user saat ini:\n```json\n${const JsonEncoder.withIndent('  ').convert(currentRule.toJson())}\n```';
+    } else if (existingRules.isNotEmpty) {
+      final listJson = const JsonEncoder.withIndent('  ')
+          .convert([for (final r in existingRules) r.toJson()]);
+      existingCtx =
+          '\n\nDaftar rules yang saat ini ada di We HTTP user (${existingRules.length} rule, berurutan dari atas ke bawah — rule aktif pertama yang cocok akan menang):\n```json\n$listJson\n```';
+    } else {
+      existingCtx = '\n\nSaat ini user belum memiliki rule tersimpan (daftar rules kosong).';
+    }
 
     return '''
 Kamu adalah asisten AI ahli HTTP proxy & traffic rewriting untuk aplikasi Android **We HTTP**.
@@ -504,6 +515,7 @@ class _GeminiRuleChatSheetState extends State<_GeminiRuleChatSheet> {
         model: widget.core.geminiModel,
         systemPrompt: GeminiRuleClient.buildSystemPrompt(
           currentRule: widget.currentRule,
+          existingRules: widget.core.rules,
           singleRuleMode: widget.singleRuleMode,
         ),
         history: historySnapshot,
@@ -552,7 +564,8 @@ class _GeminiRuleChatSheetState extends State<_GeminiRuleChatSheet> {
             'Tambahkan filter header Authorization',
             'Ubah status response jadi 201',
           ]
-        : const [
+        : [
+            if (widget.core.rules.isNotEmpty) 'Analisis rules yang ada saat ini',
             'Mock GET /api/user jadi JSON 200',
             'Tutup koneksi ke host analytics.example.com',
             'Ubah field "premium" jadi true di response JSON',
@@ -860,17 +873,24 @@ class _GeminiRuleChatSheetState extends State<_GeminiRuleChatSheet> {
                             : Alignment.centerLeft,
                         child: Container(
                           constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.86,
+                            maxWidth: MediaQuery.of(context).size.width *
+                                (isUser ? 0.80 : 0.92),
                           ),
                           margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.all(12),
+                          padding: EdgeInsets.fromLTRB(
+                              14, isUser ? 10 : 12, 14, isUser ? 10 : 12),
                           decoration: BoxDecoration(
                             color: isUser
-                                ? Pal.pop.withValues(alpha: 0.16)
+                                ? Pal.pop.withValues(alpha: 0.18)
                                 : m.isError
                                     ? Pal.red.withValues(alpha: 0.12)
                                     : p.surface,
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.only(
+                              topLeft: Radius.circular(isUser ? 16 : 5),
+                              topRight: Radius.circular(isUser ? 5 : 16),
+                              bottomLeft: const Radius.circular(16),
+                              bottomRight: const Radius.circular(16),
+                            ),
                             border: Border.all(
                               color: isUser
                                   ? Pal.pop.withValues(alpha: 0.45)
@@ -882,22 +902,72 @@ class _GeminiRuleChatSheetState extends State<_GeminiRuleChatSheet> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              SelectableText(
-                                m.displayText,
-                                style: TextStyle(
-                                  color: m.isError ? Pal.red : p.text,
-                                  fontSize: 13.5,
-                                  height: 1.4,
+                              if (!isUser && !m.isError)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.auto_awesome,
+                                          size: 13, color: Pal.lightBlue),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        m.usedModel ?? widget.core.geminiModel,
+                                        style: TextStyle(
+                                          color: p.muted,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const Spacer(),
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(6),
+                                        onTap: () {
+                                          Clipboard.setData(ClipboardData(
+                                              text: m.displayText));
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            const SnackBar(
+                                              content: Text('Teks disalin'),
+                                              duration: Duration(seconds: 1),
+                                            ),
+                                          );
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(2),
+                                          child: Icon(Icons.copy_rounded,
+                                              size: 14, color: p.muted),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              if (m.usedModel != null) ...[
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Model utama sedang sibuk · dijawab oleh ${m.usedModel}',
+                              if (isUser || m.isError)
+                                SelectableText(
+                                  m.displayText,
                                   style: TextStyle(
-                                    color: p.muted,
-                                    fontSize: 11,
-                                    fontStyle: FontStyle.italic,
+                                    color: m.isError ? Pal.red : p.text,
+                                    fontSize: 13.5,
+                                    height: 1.45,
+                                  ),
+                                )
+                              else
+                                _ChatMarkdownView(text: m.displayText),
+                              if (m.usedModel != null) ...[
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: p.lowlight,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    'Model utama sedang sibuk · dijawab oleh ${m.usedModel}',
+                                    style: TextStyle(
+                                      color: p.muted,
+                                      fontSize: 11,
+                                      fontStyle: FontStyle.italic,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1052,6 +1122,320 @@ class _SuggestedRulePreview extends StatelessWidget {
               style: const TextStyle(color: Pal.warn, fontSize: 11.5),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Lightweight Markdown renderer tailored for Gemini chat bubbles.
+/// Renders headings, bullet/numbered lists, bold, italic, inline code,
+/// horizontal rules, and fenced code blocks cleanly.
+class _ChatMarkdownView extends StatelessWidget {
+  final String text;
+  const _ChatMarkdownView({required this.text});
+
+  static final _headingRe = RegExp(r'^(#{1,3})\s+(.*)$');
+  static final _bulletRe = RegExp(r'^(\s*)[-*•]\s+(.*)$');
+  static final _numberedRe = RegExp(r'^(\s*)(\d+)\.\s+(.*)$');
+  static final _hrRe = RegExp(r'^\s*(-{3,}|\*{3,})\s*$');
+  static final _inlineRe = RegExp(
+    r'(`[^`\n]+`|\*\*[^*\n]+?\*\*|\*[^*\n]+?\*)',
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Pal.of(context);
+    final baseStyle = TextStyle(
+      color: p.text,
+      fontSize: 13.5,
+      height: 1.5,
+    );
+
+    final lines = text.replaceAll('\r\n', '\n').split('\n');
+    final widgets = <Widget>[];
+    final paraBuf = <String>[];
+
+    void flushParagraph() {
+      if (paraBuf.isEmpty) return;
+      final joined = paraBuf.join('\n').trim();
+      paraBuf.clear();
+      if (joined.isEmpty) return;
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: SelectableText.rich(
+            TextSpan(
+              style: baseStyle,
+              children: _parseInline(joined, baseStyle, p),
+            ),
+          ),
+        ),
+      );
+    }
+
+    var i = 0;
+    while (i < lines.length) {
+      final line = lines[i];
+      final trimmed = line.trim();
+
+      // Fenced code block
+      if (trimmed.startsWith('```')) {
+        flushParagraph();
+        final lang = trimmed.substring(3).trim();
+        final codeLines = <String>[];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          codeLines.add(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++; // skip closing fence
+        final code = codeLines.join('\n');
+        widgets.add(_CodeBlockBox(code: code, lang: lang));
+        continue;
+      }
+
+      if (trimmed.isEmpty) {
+        flushParagraph();
+        i++;
+        continue;
+      }
+
+      if (_hrRe.hasMatch(trimmed)) {
+        flushParagraph();
+        widgets.add(Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Divider(height: 1, color: p.border),
+        ));
+        i++;
+        continue;
+      }
+
+      final hm = _headingRe.firstMatch(trimmed);
+      if (hm != null) {
+        flushParagraph();
+        final level = hm.group(1)!.length;
+        final content = hm.group(2)!.trim();
+        final hStyle = baseStyle.copyWith(
+          fontSize: level == 1 ? 15.5 : (level == 2 ? 14.5 : 13.8),
+          fontWeight: FontWeight.w800,
+          color: p.text,
+          height: 1.35,
+        );
+        widgets.add(Padding(
+          padding: EdgeInsets.only(top: widgets.isEmpty ? 0 : 6, bottom: 6),
+          child: SelectableText.rich(
+            TextSpan(
+              style: hStyle,
+              children: _parseInline(content, hStyle, p),
+            ),
+          ),
+        ));
+        i++;
+        continue;
+      }
+
+      final bm = _bulletRe.firstMatch(line);
+      if (bm != null) {
+        flushParagraph();
+        final indent = (bm.group(1)!.length ~/ 2) * 12.0;
+        final content = bm.group(2)!.trim();
+        widgets.add(Padding(
+          padding: EdgeInsets.only(left: indent, bottom: 5),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                margin: const EdgeInsets.only(top: 7.5, right: 8),
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: indent > 0 ? p.muted : Pal.lightBlue,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              Expanded(
+                child: SelectableText.rich(
+                  TextSpan(
+                    style: baseStyle,
+                    children: _parseInline(content, baseStyle, p),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ));
+        i++;
+        continue;
+      }
+
+      final nm = _numberedRe.firstMatch(line);
+      if (nm != null) {
+        flushParagraph();
+        final indent = (nm.group(1)!.length ~/ 2) * 12.0;
+        final numStr = nm.group(2)!;
+        final content = nm.group(3)!.trim();
+        widgets.add(Padding(
+          padding: EdgeInsets.only(left: indent, bottom: 5),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 22,
+                child: Text(
+                  '$numStr.',
+                  style: baseStyle.copyWith(
+                    color: Pal.lightBlue,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: SelectableText.rich(
+                  TextSpan(
+                    style: baseStyle,
+                    children: _parseInline(content, baseStyle, p),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ));
+        i++;
+        continue;
+      }
+
+      paraBuf.add(line);
+      i++;
+    }
+    flushParagraph();
+
+    if (widgets.isEmpty) {
+      return SelectableText(text, style: baseStyle);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: widgets,
+    );
+  }
+
+  List<InlineSpan> _parseInline(String input, TextStyle base, Pal p) {
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final m in _inlineRe.allMatches(input)) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: input.substring(cursor, m.start)));
+      }
+      final tok = m.group(0)!;
+      if (tok.startsWith('`') && tok.endsWith('`') && tok.length >= 2) {
+        final code = tok.substring(1, tok.length - 1);
+        spans.add(TextSpan(
+          text: ' $code ',
+          style: mono.copyWith(
+            fontSize: (base.fontSize ?? 13.5) - 1.0,
+            color: Pal.lightBlue,
+            backgroundColor: p.lowlight,
+            fontWeight: FontWeight.w600,
+          ),
+        ));
+      } else if (tok.startsWith('**') && tok.endsWith('**') && tok.length >= 4) {
+        final boldText = tok.substring(2, tok.length - 2);
+        spans.add(TextSpan(
+          text: boldText,
+          style: base.copyWith(fontWeight: FontWeight.w700),
+        ));
+      } else if (tok.startsWith('*') && tok.endsWith('*') && tok.length >= 2) {
+        final italicText = tok.substring(1, tok.length - 1);
+        spans.add(TextSpan(
+          text: italicText,
+          style: base.copyWith(fontStyle: FontStyle.italic),
+        ));
+      } else {
+        spans.add(TextSpan(text: tok));
+      }
+      cursor = m.end;
+    }
+    if (cursor < input.length) {
+      spans.add(TextSpan(text: input.substring(cursor)));
+    }
+    return spans;
+  }
+}
+
+class _CodeBlockBox extends StatelessWidget {
+  final String code;
+  final String lang;
+  const _CodeBlockBox({required this.code, required this.lang});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Pal.of(context);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 2, bottom: 8),
+      decoration: BoxDecoration(
+        color: p.lowlight,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: p.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: p.border)),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  lang.isEmpty ? 'code' : lang,
+                  style: mono.copyWith(
+                    color: p.muted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: code));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Kode disalin'),
+                        duration: Duration(seconds: 1),
+                      ),
+                    );
+                  },
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.copy_rounded, size: 12, color: p.muted),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Salin',
+                        style: TextStyle(color: p.muted, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(10),
+            child: SelectableText(
+              code,
+              style: mono.copyWith(
+                color: p.text,
+                fontSize: 12,
+                height: 1.45,
+              ),
+            ),
+          ),
         ],
       ),
     );
